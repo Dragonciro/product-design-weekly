@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="产品设计部数字工作台 - 员工档案、周报、工作记录与 BI 可视化看板" />
+  <title>产品设计部 · 数字工作台</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css" />
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <div class="brand-mark"><i class="fa-solid fa-layer-group"></i></div>
+        <div class="brand-text">
+          <strong>产品设计部</strong>
+          <small>PRODUCT DESIGN OPS</small>
+        </div>
+      </div>
+
+      <nav class="nav">
+        <div class="nav-group">
+          <div class="nav-label">工作台</div>
+          <a class="nav-item active" href="#dashboard" data-view="dashboard"><i class="fa-solid fa-gauge-high"></i><span>数据看板</span></a>
+          <a class="nav-item" href="#logs" data-view="logs"><i class="fa-solid fa-clock-rotate-left"></i><span>工作记录</span></a>
+          <a class="nav-item" href="#tasks" data-view="tasks"><i class="fa-solid fa-list-check"></i><span>任务看板</span></a>
+          <a class="nav-item" href="#calendar" data-view="calendar"><i class="fa-solid fa-calendar-days"></i><span>日程日历</span></a>
+        </div>
+        <div class="nav-group">
+          <div class="nav-label">人员与周报</div>
+          <a class="nav-item" href="#employees" data-view="employees"><i class="fa-solid fa-users"></i><span>员工档案</span></a>
+          <a class="nav-item" href="#reports" data-view="reports"><i class="fa-solid fa-file-lines"></i><span>周报管理</span></a>
+        </div>
+        <div class="nav-group">
+          <div class="nav-label">协作空间</div>
+          <a class="nav-item" href="#announcements" data-view="announcements"><i class="fa-solid fa-bullhorn"></i><span>公告通知</span></a>
+          <a class="nav-item" href="#docs" data-view="docs"><i class="fa-solid fa-folder-open"></i><span>资料库</span></a>
+        </div>
+        <div class="nav-group">
+          <div class="nav-label">系统</div>
+          <a class="nav-item" href="#settings" data-view="settings"><i class="fa-solid fa-gear"></i><span>数据与设置</span></a>
+        </div>
+      </nav>
+
+      <div class="sidebar-foot">
+        <div class="sidebar-tip">
+          <i class="fa-solid fa-shield-halved"></i>
+          <div><strong id="sideMode">访客模式</strong><small id="sideModeDesc">登录管理员可编辑资料</small></div>
+        </div>
+      </div>
+    </aside>
+    <div class="sidebar-mask" id="sidebarMask"></div>
+
+    <div class="main-wrap">
+      <header class="topbar">
+        <button class="icon-btn menu-btn" id="menuBtn" aria-label="菜单"><i class="fa-solid fa-bars"></i></button>
+        <div class="page-heading">
+          <h1 id="pageTitle">数据看板</h1>
+          <p id="pageSubtitle">部门工作全景概览</p>
+        </div>
+        <div class="topbar-right">
+          <div class="cloud-chip" id="cloudChip"><i class="fa-solid fa-cloud"></i><span id="cloudChipText">本地模式</span></div>
+          <div class="today-chip"><i class="fa-regular fa-calendar"></i><span id="todayText"></span></div>
+          <button class="btn btn-primary btn-sm" data-action="open-report-form"><i class="fa-solid fa-plus"></i>写周报</button>
+          <button class="admin-btn" id="adminBtn" data-action="admin-toggle"><i class="fa-solid fa-user-shield"></i><span id="adminBtnText">管理员登录</span></button>
+        </div>
+      </header>
+
+      <main class="view" id="view"></main>
+    </div>
+  </div>
+
+  <div id="modalRoot"></div>
+  <div id="toastRoot" class="toast-root"></div>
+
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <script src="js/data.js"></script>
+  <script src="js/cloud-config.js"></script>
+  <script src="js/cloud.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

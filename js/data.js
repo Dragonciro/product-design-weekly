@@ -1,0 +1,270 @@
+/* ============ 本地数据层：localStorage 持久化，无需后端即可部署在 GitHub Pages ============ */
+(function (global) {
+  'use strict';
+
+  var KEY = 'product_design_workbench_v1';
+
+  function pad(n) { return String(n).padStart(2, '0'); }
+  function localISO(d) { return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
+  function dayOffset(offset) {
+    var d = new Date();
+    d.setHours(12, 0, 0, 0);
+    d.setDate(d.getDate() + offset);
+    return d;
+  }
+  function weekKeyOf(date) {
+    var d = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
+    var dayNum = d.getUTCDay() || 7;
+    d.setUTCDate(d.getUTCDate() + 4 - dayNum);
+    var yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
+    var week = Math.ceil((((d - yearStart) / 86400000) + 1) / 7);
+    return d.getUTCFullYear() + '-W' + pad(week);
+  }
+  function mondayOf(date) {
+    var d = new Date(date);
+    var day = d.getDay() || 7;
+    d.setDate(d.getDate() - day + 1);
+    d.setHours(0, 0, 0, 0);
+    return d;
+  }
+  function weekRange(key) {
+    if (!/^\d{4}-W\d{2}$/.test(key || '')) return { start: '', end: '' };
+    var year = parseInt(key.slice(0, 4), 10);
+    var week = parseInt(key.slice(6), 10);
+    var jan4 = new Date(Date.UTC(year, 0, 4));
+    var day = jan4.getUTCDay() || 7;
+    var monday = new Date(jan4);
+    monday.setUTCDate(jan4.getUTCDate() - day + 1 + (week - 1) * 7);
+    var sunday = new Date(monday);
+    sunday.setUTCDate(monday.getUTCDate() + 6);
+    return {
+      start: monday.getUTCFullYear() + '-' + pad(monday.getUTCMonth() + 1) + '-' + pad(monday.getUTCDate()),
+      end: sunday.getUTCFullYear() + '-' + pad(sunday.getUTCMonth() + 1) + '-' + pad(sunday.getUTCDate())
+    };
+  }
+  function weekLabel(key) {
+    var r = weekRange(key);
+    return r.start ? r.start.replace(/-/g, '/') + ' 当周' : key;
+  }
+  function uid(prefix) {
+    return (prefix || 'id') + '_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  }
+
+  function seed() {
+    var employees = [
+      { id: 'emp_1', name: '张思远', code: 'PD-001', position: '设计负责人', team: '产品设计组', email: 'zhangsiyuan@company.com', phone: '138****2011', joinDate: '2021-03-15', status: 'active', role: 'manager', skills: ['设计管理', '设计系统', '策略规划'], color: '#7c7cff' },
+      { id: 'emp_2', name: '李雨桐', code: 'PD-002', position: '高级UI设计师', team: '视觉设计组', email: 'liyutong@company.com', phone: '139****3376', joinDate: '2022-06-01', status: 'active', role: 'member', skills: ['UI设计', '组件库', '动效'], color: '#f472b6' },
+      { id: 'emp_3', name: '王浩然', code: 'PD-003', position: '交互设计师', team: '交互设计组', email: 'wanghaoran@company.com', phone: '137****8842', joinDate: '2022-09-12', status: 'active', role: 'member', skills: ['交互设计', '原型', '可用性测试'], color: '#22d3ee' },
+      { id: 'emp_4', name: '陈嘉宁', code: 'PD-004', position: '产品经理', team: '产品策略组', email: 'chenjianing@company.com', phone: '136****0917', joinDate: '2021-11-22', status: 'active', role: 'member', skills: ['需求分析', 'PRD', '数据'], color: '#fbbf24' },
+      { id: 'emp_5', name: '赵一鸣', code: 'PD-005', position: '用户研究员', team: '用户研究组', email: 'zhaoyiming@company.com', phone: '135****5520', joinDate: '2023-02-08', status: 'active', role: 'member', skills: ['用户访谈', '问卷', '竞品分析'], color: '#34d399' },
+      { id: 'emp_6', name: '刘若曦', code: 'PD-006', position: '视觉设计师', team: '视觉设计组', email: 'liuruoxi@company.com', phone: '188****7264', joinDate: '2023-07-03', status: 'active', role: 'member', skills: ['品牌视觉', '插画', '运营设计'], color: '#a78bfa' },
+      { id: 'emp_7', name: '孙泽宇', code: 'PD-007', position: '前端开发工程师', team: '技术协作组', email: 'sunzeyu@company.com', phone: '186****4439', joinDate: '2022-04-18', status: 'active', role: 'member', skills: ['Vue', 'CSS', '设计还原'], color: '#2dd4bf' },
+      { id: 'emp_8', name: '周芷涵', code: 'PD-008', position: '产品运营', team: '产品策略组', email: 'zhouzhihan@company.com', phone: '159****6612', joinDate: '2024-01-08', status: 'active', role: 'member', skills: ['内容运营', '活动', '用户增长'], color: '#fb7185' }
+    ];
+
+    var doneTexts = [
+      '完成首页信息架构重构方案，输出 3 版线框稿并组织内部评审。',
+      '交付移动端组件库 v2.1，补齐空状态、加载态等 12 个通用组件。',
+      '完成 Q4 核心流程可用性测试，整理 18 条优化建议。',
+      '输出新版本需求文档 PRD，完成与研发、测试的需求对齐会。',
+      '完成品牌视觉升级提案，更新设计规范与图标系统。',
+      '完成数据看板前端还原，联调 6 个核心图表接口。',
+      '梳理用户反馈 45 条，归类并输出优先级建议清单。',
+      '完成官网活动专题页设计，配合运营完成上线。'
+    ];
+    var progressTexts = [
+      '会员中心改版视觉稿推进中，预计下周三完成首轮交付。',
+      '设计系统 Token 迁移进行至 70%，正在处理暗色模式兼容。',
+      '新用户引导流程原型迭代中，待完成第二轮走查。',
+      '客户满意度问卷分析报告撰写中，已完成数据清洗。'
+    ];
+    var planTexts = [
+      '完成会员中心交互细节优化，输出最终交付稿。',
+      '推进设计 token 全量落地，同步更新组件文档。',
+      '组织季度设计评审，整理竞品分析报告。',
+      '跟进开发还原走查，修复体验细节问题。'
+    ];
+    var issueTexts = [
+      '部分需求边界不够清晰，需要产品侧补充确认。',
+      '测试设备机型有限，建议补充真机验证资源。',
+      '跨部门评审排期较难协调，可能影响交付节奏。',
+      '暂无重大问题，按计划推进。'
+    ];
+    var projects = ['会员中心改版', '设计系统 2.0', '移动端体验优化', '数据看板', '品牌升级', '官网专题'];
+    var categories = ['产品设计', '视觉设计', '交互设计', '用户研究', '研发协作', '会议协作'];
+
+    var reports = [];
+    for (var w = 6; w >= 0; w--) {
+      var key = weekKeyOf(dayOffset(-w * 7));
+      var count = w === 0 ? 6 : 5 + (w % 3);
+      for (var i = 0; i < count; i++) {
+        var e = employees[i % employees.length];
+        reports.push({
+          id: uid('rep'),
+          employeeId: e.id,
+          week: key,
+          project: projects[(i + w) % projects.length],
+          category: categories[(i + w) % categories.length],
+          completed: doneTexts[(i + w * 2) % doneTexts.length],
+          progress: progressTexts[(i + w) % progressTexts.length],
+          plan: planTexts[(i + w) % planTexts.length],
+          issues: issueTexts[(i + w) % issueTexts.length],
+          support: '',
+          hours: 18 + ((i * 3 + w * 2) % 16),
+          status: (w === 0 && i === count - 1) ? 'draft' : 'submitted',
+          createdAt: localISO(dayOffset(-w * 7 + i % 5)) + ' 18:30'
+        });
+      }
+    }
+
+    var logs = [];
+    for (var d = 13; d >= 0; d--) {
+      var n = d % 3 === 0 ? 3 : 2;
+      for (var j = 0; j < n; j++) {
+        var emp = employees[(d + j * 3) % employees.length];
+        logs.push({
+          id: uid('log'),
+          employeeId: emp.id,
+          date: localISO(dayOffset(-d)),
+          project: projects[(d + j) % projects.length],
+          category: categories[(d + j * 2) % categories.length],
+          content: doneTexts[(d + j) % doneTexts.length].replace('。', ''),
+          hours: 1 + ((d + j) % 5) * 0.5,
+          tags: [projects[(d + j) % projects.length]],
+          createdAt: localISO(dayOffset(-d)) + ' 17:20'
+        });
+      }
+    }
+
+    var taskDefs = [
+      ['会员中心视觉稿终审', '输出最终视觉稿并同步研发', 2, 'high', 'doing', 3],
+      ['设计系统 Token 文档更新', '补齐颜色、间距、字号说明', 1, 'medium', 'doing', 5],
+      ['新用户引导流程走查', '完成 8 个关键路径走查', 3, 'medium', 'todo', 7],
+      ['Q4 竞品分析报告', '覆盖 5 个核心竞品', 5, 'low', 'todo', 10],
+      ['官网首页动效验收', '确认加载动效与性能', 6, 'medium', 'todo', 4],
+      ['可用性测试招募', '招募 8 名目标用户', 5, 'high', 'done', -2],
+      ['运营活动 banner 交付', '双十一专题 3 套尺寸', 6, 'high', 'done', -4],
+      ['组件库暗色模式适配', '核心 20 个组件适配', 2, 'medium', 'todo', 9],
+      ['埋点方案评审', '与数据团队确认指标口径', 4, 'low', 'done', -1],
+      ['客户反馈分类整理', '归类近一个月反馈', 7, 'medium', 'doing', 2],
+      ['设计规范培训材料', '制作内部分享 PPT', 1, 'low', 'todo', 12],
+      ['移动端基础体验优化', '优化表单与加载体验', 7, 'high', 'done', -6]
+    ];
+    var statuses = { todo: '待办', doing: '进行中', done: '已完成' };
+    var tasks = taskDefs.map(function (t, idx) {
+      return {
+        id: uid('task'), title: t[0], description: t[1], assigneeId: employees[t[2]].id,
+        priority: t[3], status: t[4], dueDate: localISO(dayOffset(t[5])),
+        createdAt: localISO(dayOffset(-10 + idx)), statusText: statuses[t[4]]
+      };
+    });
+
+    var announcements = [
+      { id: uid('ann'), title: '本周设计评审安排', content: '本周四下午 15:00 在 3 号会议室进行会员中心改版设计评审，请相关同学提前准备好演示材料。', author: '张思远', createdAt: localISO(dayOffset(-1)) + ' 09:20', pinned: true },
+      { id: uid('ann'), title: '设计系统 2.0 组件上线', content: '新版组件库已发布，包含 46 个基础组件与暗色模式支持，请大家在后续项目中优先使用新版本。', author: '李雨桐', createdAt: localISO(dayOffset(-4)) + ' 14:05', pinned: false },
+      { id: uid('ann'), title: '周报提交提醒', content: '请各位同事于每周五 18:00 前完成本周周报填写，便于部门汇总与下周计划安排。', author: '张思远', createdAt: localISO(dayOffset(-8)) + ' 10:30', pinned: false }
+    ];
+
+    var events = [
+      { id: uid('evt'), title: '会员中心设计评审', date: localISO(dayOffset(2)), time: '15:00', type: 'meeting', note: '3 号会议室', createdAt: localISO(dayOffset(-2)) },
+      { id: uid('evt'), title: '周报提交截止', date: localISO(dayOffset(3)), time: '18:00', type: 'deadline', note: '本周周报', createdAt: localISO(dayOffset(-1)) },
+      { id: uid('evt'), title: '设计分享会 · 动效实践', date: localISO(dayOffset(5)), time: '16:30', type: 'share', note: '线上会议', createdAt: localISO(dayOffset(-3)) },
+      { id: uid('evt'), title: '月度设计复盘', date: localISO(dayOffset(-3)), time: '14:00', type: 'meeting', note: '已结束', createdAt: localISO(dayOffset(-10)) }
+    ];
+
+    var docs = [
+      { id: uid('doc'), title: '产品设计部设计规范 v2.1', category: '设计规范', url: '', desc: '颜色、字体、间距、组件使用规范', updatedAt: localISO(dayOffset(-6)), owner: '李雨桐' },
+      { id: uid('doc'), title: '会员中心改版 PRD', category: '产品文档', url: '', desc: '需求背景、功能清单与验收标准', updatedAt: localISO(dayOffset(-3)), owner: '陈嘉宁' },
+      { id: uid('doc'), title: 'Q4 用户访谈提纲', category: '用研资料', url: '', desc: '半结构化访谈问题与记录模板', updatedAt: localISO(dayOffset(-9)), owner: '赵一鸣' },
+      { id: uid('doc'), title: '组件库使用指南', category: '设计规范', url: '', desc: 'Figma 组件库接入与命名说明', updatedAt: localISO(dayOffset(-2)), owner: '刘若曦' },
+      { id: uid('doc'), title: '周报填写模板', category: '行政文档', url: '', desc: '周报结构与填写示例', updatedAt: localISO(dayOffset(-15)), owner: '张思远' },
+      { id: uid('doc'), title: '竞品分析归档', category: '用研资料', url: '', desc: '历史竞品分析报告合集', updatedAt: localISO(dayOffset(-21)), owner: '周芷涵' }
+    ];
+
+    return {
+      version: 1,
+      settings: { deptName: '产品设计部', adminPassword: '1594597', lastBackupAt: '', updatedAt: localISO(new Date()) },
+      employees: employees,
+      reports: reports,
+      logs: logs,
+      tasks: tasks,
+      announcements: announcements,
+      events: events,
+      docs: docs
+    };
+  }
+
+  function load() {
+    try {
+      var raw = localStorage.getItem(KEY);
+      if (raw) {
+        var parsed = JSON.parse(raw);
+        if (parsed && parsed.employees && parsed.settings) return parsed;
+      }
+    } catch (e) { console.warn('读取本地数据失败，将使用演示数据', e); }
+    var fresh = seed();
+    try { localStorage.setItem(KEY, JSON.stringify(fresh)); } catch (e) {}
+    return fresh;
+  }
+
+  var state = load();
+
+  var DB = {
+    get state() { return state; },
+    save: function () {
+      try { localStorage.setItem(KEY, JSON.stringify(state)); }
+      catch (e) { console.error('保存失败', e); throw e; }
+      if (global.CloudSync && global.CloudSync.isEnabled && global.CloudSync.isEnabled() &&
+          !global.CloudSync.isApplying() && !global.CloudSync.isPushing() && !global.CloudSync.isSuspended()) {
+        global.CloudSync.schedulePush();
+      }
+    },
+    list: function (name) { return state[name] || []; },
+    find: function (name, id) { return (state[name] || []).find(function (x) { return x.id === id; }); },
+    add: function (name, obj) {
+      obj.id = obj.id || uid(name.slice(0, 3));
+      state[name].unshift(obj);
+      this.save();
+      return obj;
+    },
+    update: function (name, id, patch) {
+      var item = this.find(name, id);
+      if (!item) return null;
+      Object.assign(item, patch);
+      this.save();
+      return item;
+    },
+    remove: function (name, id) {
+      state[name] = (state[name] || []).filter(function (x) { return x.id !== id; });
+      this.save();
+    },
+    removeMany: function (name, predicate) {
+      state[name] = (state[name] || []).filter(function (x) { return !predicate(x); });
+      this.save();
+    },
+    reset: function () {
+      state = seed();
+      this.save();
+      return state;
+    },
+    exportJSON: function () { return JSON.stringify(state, null, 2); },
+    importJSON: function (text) {
+      var obj = JSON.parse(text);
+      if (!obj || !Array.isArray(obj.employees) || !obj.settings) throw new Error('数据格式不正确');
+      state = obj;
+      this.save();
+      return state;
+    },
+    uid: uid,
+    today: function () { return localISO(new Date()); },
+    currentWeek: function () { return weekKeyOf(new Date()); },
+    weekKeyOf: weekKeyOf,
+    weekRange: weekRange,
+    weekLabel: weekLabel,
+    mondayOf: mondayOf,
+    dayOffset: dayOffset,
+    localISO: localISO
+  };
+
+  global.DB = DB;
+})(window);
