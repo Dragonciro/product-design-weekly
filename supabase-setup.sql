@@ -9,6 +9,10 @@ create table if not exists public.workbench_data (
 
 alter table public.workbench_data enable row level security;
 
+-- RLS 策略之外，还必须给 anon 角色表权限，否则会报 permission denied
+grant usage on schema public to anon;
+grant select, insert, update on public.workbench_data to anon;
+
 -- 允许所有持有 anon key 的成员读取共享数据
 drop policy if exists "workbench anon select" on public.workbench_data;
 create policy "workbench anon select"
