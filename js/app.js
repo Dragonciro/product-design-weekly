@@ -123,6 +123,7 @@
     });
   }
   function openModal(html, cls) {
+    if (draft) cancelDraft();   // 弹窗被替换时，先回滚自动保存的内容
     state.modal = true;
     maskArmed = false;
     destroyModalCharts();
@@ -132,6 +133,7 @@
     document.body.style.overflow = 'hidden';
   }
   function closeModal() {
+    if (draft) cancelDraft();
     state.modal = null;
     state.confirmCb = null;
     state.editingId = null;
@@ -166,6 +168,113 @@
       '<p class="form-hint">演示环境默认密码：1594597（可在“数据与设置”中修改）</p></div>' +
       modalFoot('登录', 'loginForm') + '</form>', 'narrow');
     setTimeout(function () { var el = $('#adminPwd'); if (el) el.focus(); }, 50);
+  }
+
+  /* ---------- 表单草稿：本地暂存 + 停止输入 1.2 秒后自动保存 ---------- */
+  var DRAFT_KEY = 'pd_form_drafts_v1';
+  var DRAFT_DELAY = 1200;
+  var draft = null;
+
+  function loadDrafts() {
+    try {
+      var o = JSON.parse(localStorage.getItem(DRAFT_KEY) || '{}');
+      return (o && typeof o === 'object') ? o : {};
+    } catch (e) { return {}; }
+  }
+  function draftKey(form, id) { return form + ':' + (id || 'new'); }
+  function getDraft(form, id) { return loadDrafts()[draftKey(form, id)] || null; }
+  function putDraft(form, id, data) {
+    var all = loadDrafts();
+    all[draftKey(form, id)] = data;
+    try { localStorage.setItem(DRAFT_KEY, JSON.stringify(all)); } catch (e) {}
+  }
+  function dropDraft(form, id) {
+    var all = loadDrafts();
+    delete all[draftKey(form, id)];
+    try { localStorage.setItem(DRAFT_KEY, JSON.stringify(all)); } catch (e) {}
+  }
+  // 打开表单时恢复上次未提交的内容
+  function restoreDraft(form, id, f) {
+    var d = getDraft(form, id);
+    if (!d || !d.fields) return null;
+    Object.keys(d.fields).forEach(function (k) {
+      if (f[k] === undefined || f[k] === '') f[k] = d.fields[k];
+    });
+    return d;
+  }
+  function draftHint(text) {
+    var el = document.getElementById('draftHint');
+    if (!el) return;
+    el.textContent = text;
+    el.style.display = 'inline-block';
+  }
+  function startDraft(form, coll, id, required) {
+    var base = null;
+    if (id) {
+      var rec = DB.find(coll, id);
+      if (rec) base = JSON.parse(JSON.stringify(rec));
+    }
+    draft = {
+      form: form, coll: coll, id: id || null, fields: {}, base: base,
+      applied: null, appliedTs: 0, timer: null, required: required || []
+    };
+    // 在弹窗底部挂一个状态位，提示“已暂存 / 已自动保存”
+    var modal = document.querySelector('#modalRoot .modal');
+    if (modal && !document.getElementById('draftHint')) {
+      var hint = document.createElement('div');
+      hint.id = 'draftHint';
+      hint.className = 'draft-hint';
+      hint.style.display = 'none';
+      var foot = modal.querySelector('.modal-foot');
+      if (foot) foot.insertBefore(hint, foot);
+      else modal.appendChild(hint);
+    }
+  }
+  function stageDraft(el) {
+    if (!draft || !el || !el.name) return;
+    draft.fields[el.name] = el.value;
+    clearTimeout(draft.timer);
+    draft.timer = setTimeout(draftIdle, DRAFT_DELAY);
+    draftHint('正在输入…');
+  }
+  // 停止输入 1.2 秒：本地暂存草稿；编辑已有记录时自动写入该条记录
+  function draftIdle() {
+    if (!draft) return;
+    putDraft(draft.form, draft.id, { fields: draft.fields, at: Date.now() });
+    if (!draft.id || !draft.base) { draftHint('草稿已暂存到本机'); return; }
+    var rec = DB.find(draft.coll, draft.id);
+    if (!rec) { dropDraft(draft.form, draft.id); draft = null; return; }
+    var patch = {}, skip = false;
+    Object.keys(draft.fields).forEach(function (k) {
+      var v = draft.fields[k];
+      if (draft.required.indexOf(k) >= 0 && !String(v == null ? '' : v).trim()) { skip = true; return; }
+      patch[k] = v;
+    });
+    if (skip || !Object.keys(patch).length) { draftHint('必填项未完成，暂未自动保存'); return; }
+    var same = Object.keys(patch).every(function (k) {
+      return String(rec[k] == null ? '' : rec[k]) === String(patch[k] == null ? '' : patch[k]);
+    });
+    if (same) { draftHint('已自动保存'); return; }
+    var updated = DB.update(draft.coll, draft.id, patch);
+    if (!updated) return;
+    draft.applied = patch;
+    draft.appliedTs = updated._ts || 0;
+    draftHint('已自动保存于 ' + new Date().toLocaleTimeString('zh-CN', { hour12: false }));
+  }
+  // 关闭/取消表单：回滚自动保存的内容（若期间没有别人改动过），并清掉草稿
+  function cancelDraft() {
+    if (!draft) return;
+    clearTimeout(draft.timer);
+    var d = draft;
+    draft = null;
+    dropDraft(d.form, d.id);
+    if (!d.applied || !d.id || !d.base) return;
+    var rec = DB.find(d.coll, d.id);
+    if (!rec) return;
+    if (d.appliedTs && rec._ts && rec._ts !== d.appliedTs) return;
+    var patch = {};
+    Object.keys(d.applied).forEach(function (k) { patch[k] = d.base[k]; });
+    DB.update(d.coll, d.id, patch);
   }
 
   /* ---------- 下拉选项 ---------- */
@@ -276,7 +385,8 @@
     var st = CloudSync.status ? CloudSync.status() : 'idle';
     txt.textContent = st === 'syncing' ? '同步中…' : st === 'pending' ? '待同步' : st === 'error' ? '同步异常' : '云端协同';
     var ci = CloudSync.info();
-    el.title = '当前设备：' + DB.deviceLabel() + '（' + DB.device() + '）' + (ci.lastSync ? '\n上次同步：' + ci.lastSync : '');
+    el.title = '当前设备：' + DB.deviceLabel() + '（' + DB.device() + '）' + (ci.lastSync ? '\n上次同步：' + ci.lastSync : '') +
+      (ci.protocol ? '\n增量协议 v' + ci.protocol + ' · 云端明细 ' + (ci.rows || 0) + ' 条 · 轮询 ' + Math.round((ci.pollMs || 15000) / 1000) + ' 秒' : '');
   }
   function render(keepScroll) {
     var scrollTop = keepScroll ? (window.scrollY || (document.documentElement && document.documentElement.scrollTop) || 0) : 0;
@@ -632,7 +742,8 @@
     if (!requireAdmin()) return;
     state.editingId = id || null;
     var e = id ? empById(id) : null;
-    var f = e || { name: '', code: 'PD-' + String(DB.list('employees').length + 1).padStart(3, '0'), position: '', team: '', email: '', phone: '', joinDate: DB.today(), status: 'active', role: 'member', skills: [], color: '#7c7cff' };
+    var f = e ? JSON.parse(JSON.stringify(e)) : { name: '', code: 'PD-' + String(DB.list('employees').length + 1).padStart(3, '0'), position: '', team: '', email: '', phone: '', joinDate: DB.today(), status: 'active', role: 'member', skills: [], color: '#7c7cff' };
+    var restored = restoreDraft('empForm', id, f);
     var colors = ['#7c7cff', '#f472b6', '#22d3ee', '#fbbf24', '#34d399', '#a78bfa', '#2dd4bf', '#fb7185'];
     openModal(modalHead(e ? '编辑员工信息' : '新增员工', '带 * 的为必填项') +
       '<form id="empForm"><div class="modal-body">' +
@@ -649,6 +760,8 @@
       '<div class="form-group"><label class="form-label">标识颜色</label><div style="display:flex;gap:8px;flex-wrap:wrap">' +
       colors.map(function (c) { return '<label style="cursor:pointer"><input type="radio" name="color" value="' + c + '"' + (f.color === c ? ' checked' : '') + ' hidden><span style="display:block;width:26px;height:26px;border-radius:8px;background:' + c + ';outline:' + (f.color === c ? '2px solid var(--primary);outline-offset:2px' : 'none') + '"></span></label>'; }).join('') +
       '</div></div></div>' + modalFoot(e ? '保存修改' : '创建员工', 'empForm') + '</form>');
+    startDraft('empForm', 'employees', id, ['name', 'position']);
+    if (restored) draftHint('已恢复上次未保存的内容');
   }
 
   /* ---------- 周报 ---------- */
@@ -700,7 +813,8 @@
     state.editingId = id || null;
     var r = id ? DB.find('reports', id) : null;
     if (!activeEmps().length) { toast('请先添加员工档案', 'error'); return; }
-    var f = r || { employeeId: activeEmps()[0].id, week: DB.currentWeek(), project: projectList()[0], category: taskTypes()[0], hours: 40, completed: '', progress: '', plan: '', issues: '', support: '', urgency: '中', importance: '中', status: 'submitted' };
+    var f = r ? JSON.parse(JSON.stringify(r)) : { employeeId: activeEmps()[0].id, week: DB.currentWeek(), project: projectList()[0], category: taskTypes()[0], hours: 40, completed: '', progress: '', plan: '', issues: '', support: '', urgency: '中', importance: '中', status: 'submitted' };
+    var restored = restoreDraft('reportForm', id, f);
     openModal(modalHead(r ? '编辑周报' : '填写工作周报', r ? '管理员编辑模式' : '请选择自己的信息，填写本周工作内容') +
       '<form id="reportForm"><div class="modal-body">' +
       '<div class="form-row"><div class="form-group"><label class="form-label">填写人<span class="req">*</span></label><select class="form-select" name="employeeId" style="width:100%" required>' + empOptions(f.employeeId) + '</select></div>' +
@@ -717,6 +831,8 @@
       '<div class="form-group"><label class="form-label">需要的支持</label><textarea class="form-textarea" name="support">' + esc(f.support) + '</textarea></div></div>' +
       (r ? '<div class="form-group"><label class="form-label">状态</label><select class="form-select" name="status" style="width:100%"><option value="submitted"' + (f.status === 'submitted' ? ' selected' : '') + '>已提交</option><option value="draft"' + (f.status === 'draft' ? ' selected' : '') + '>草稿</option></select></div>' : '') +
       '</div>' + modalFoot(r ? '保存修改' : '提交周报', 'reportForm') + '</form>', 'wide');
+    startDraft('reportForm', 'reports', id, ['employeeId', 'week', 'completed']);
+    if (restored) draftHint('已恢复上次未保存的内容');
   }
   function viewReport(id) {
     var r = DB.find('reports', id);
@@ -768,15 +884,19 @@
   }
   function openLogForm() {
     if (!activeEmps().length) { toast('请先添加员工档案', 'error'); return; }
+    var f = { employeeId: activeEmps()[0].id, date: DB.today(), project: projectList()[0], category: taskTypes()[0], content: '', hours: 2 };
+    var restored = restoreDraft('logForm', null, f);
     openModal(modalHead('记录工作内容', '记录一条工作，自动汇入工时统计') +
       '<form id="logForm"><div class="modal-body">' +
-      '<div class="form-row"><div class="form-group"><label class="form-label">成员<span class="req">*</span></label><select class="form-select" name="employeeId" style="width:100%" required>' + empOptions(activeEmps()[0].id) + '</select></div>' +
-      '<div class="form-group"><label class="form-label">日期<span class="req">*</span></label><input class="form-input" type="date" name="date" value="' + DB.today() + '" required></div></div>' +
-      '<div class="form-row"><div class="form-group"><label class="form-label">项目</label><select class="form-select" name="project" style="width:100%">' + options(projectList()) + '</select></div>' +
-      '<div class="form-group"><label class="form-label">工作类型</label><select class="form-select" name="category" style="width:100%">' + options(taskTypes()) + '</select></div></div>' +
-      '<div class="form-group"><label class="form-label">工作内容<span class="req">*</span></label><textarea class="form-textarea" name="content" placeholder="简要描述今天完成的工作" required></textarea></div>' +
-      '<div class="form-group"><label class="form-label">耗时（小时）</label><input class="form-input" type="number" name="hours" min="0" max="24" step="0.5" value="2"></div>' +
+      '<div class="form-row"><div class="form-group"><label class="form-label">成员<span class="req">*</span></label><select class="form-select" name="employeeId" style="width:100%" required>' + empOptions(f.employeeId) + '</select></div>' +
+      '<div class="form-group"><label class="form-label">日期<span class="req">*</span></label><input class="form-input" type="date" name="date" value="' + esc(f.date) + '" required></div></div>' +
+      '<div class="form-row"><div class="form-group"><label class="form-label">项目</label><select class="form-select" name="project" style="width:100%">' + options(projectList(), f.project) + '</select></div>' +
+      '<div class="form-group"><label class="form-label">工作类型</label><select class="form-select" name="category" style="width:100%">' + options(taskTypes(), f.category) + '</select></div></div>' +
+      '<div class="form-group"><label class="form-label">工作内容<span class="req">*</span></label><textarea class="form-textarea" name="content" placeholder="简要描述今天完成的工作" required>' + esc(f.content) + '</textarea></div>' +
+      '<div class="form-group"><label class="form-label">耗时（小时）</label><input class="form-input" type="number" name="hours" min="0" max="24" step="0.5" value="' + esc(f.hours) + '"></div>' +
       '</div>' + modalFoot('保存记录', 'logForm') + '</form>');
+    startDraft('logForm', 'logs', null, ['employeeId', 'date', 'content']);
+    if (restored) draftHint('已恢复上次未保存的内容');
   }
 
   /* ---------- 任务打卡 ---------- */
@@ -794,11 +914,12 @@
     if (!activeEmps().length) { toast('请先添加员工档案', 'error'); return; }
     if (!DB.list('tasks').length) { toast('请先在任务看板创建任务', 'error'); return; }
     var task = taskId ? DB.find('tasks', taskId) : null;
-    var f = c || {
+    var f = c ? JSON.parse(JSON.stringify(c)) : {
       employeeId: task ? task.assigneeId : activeEmps()[0].id,
       taskId: taskId || DB.list('tasks')[0].id,
       date: DB.today(), hours: 2, status: 'progress', content: ''
     };
+    var restored = restoreDraft('checkinForm', id, f);
     openModal(modalHead(c ? '编辑打卡' : '任务打卡', c ? '修改本次任务进展，汇总会自动更新' : '选择任务，随时记录进展') +
       '<form id="checkinForm"><div class="modal-body">' +
       '<div class="form-row"><div class="form-group"><label class="form-label">打卡人<span class="req">*</span></label><select class="form-select" name="employeeId" style="width:100%" required>' + empOptions(f.employeeId) + '</select></div>' +
@@ -810,6 +931,8 @@
       '</select><p class="form-hint">选择“已完成”会自动把关联任务标记为已完成。</p></div>' +
       '<div class="form-group"><label class="form-label">本次工作内容<span class="req">*</span></label><textarea class="form-textarea" name="content" placeholder="简要描述本次推进了什么、产出是什么" required>' + esc(f.content) + '</textarea></div>' +
       '</div>' + modalFoot(c ? '保存修改' : '提交打卡', 'checkinForm') + '</form>', 'wide');
+    startDraft('checkinForm', 'checkins', id, ['employeeId', 'taskId', 'date', 'content']);
+    if (restored) draftHint('已恢复上次未保存的内容');
   }
   function viewCheckins() {
     var list = DB.list('checkins');
@@ -1039,7 +1162,8 @@
   function openTaskForm(id) {
     state.editingId = id || null;
     var t = id ? DB.find('tasks', id) : null;
-    var f = t || { title: '', description: '', assigneeId: (activeEmps()[0] || {}).id, priority: 'medium', status: 'todo', dueDate: DB.localISO(DB.dayOffset(5)), urgency: '中', importance: '中', project: projectList()[0], category: taskTypes()[0] };
+    var f = t ? JSON.parse(JSON.stringify(t)) : { title: '', description: '', assigneeId: (activeEmps()[0] || {}).id, priority: 'medium', status: 'todo', dueDate: DB.localISO(DB.dayOffset(5)), urgency: '中', importance: '中', project: projectList()[0], category: taskTypes()[0] };
+    var restored = restoreDraft('taskForm', id, f);
     openModal(modalHead(t ? '编辑任务' : '新建任务', '任务将展示在团队看板中') +
       '<form id="taskForm"><div class="modal-body">' +
       '<div class="form-group"><label class="form-label">任务名称<span class="req">*</span></label><input class="form-input" name="title" value="' + esc(f.title) + '" required></div>' +
@@ -1053,6 +1177,8 @@
       '<div class="form-row"><div class="form-group"><label class="form-label">所属项目</label><select class="form-select" name="project" style="width:100%">' + options(projectList(), f.project || projectList()[0]) + '</select></div>' +
       '<div class="form-group"><label class="form-label">工作类型</label><select class="form-select" name="category" style="width:100%">' + options(taskTypes(), f.category || taskTypes()[0]) + '</select></div></div>' +
       '</div>' + modalFoot(t ? '保存修改' : '发布任务', 'taskForm') + '</form>');
+    startDraft('taskForm', 'tasks', id, ['title']);
+    if (restored) draftHint('已恢复上次未保存的内容');
   }
 
   /* ---------- 日程日历 ---------- */
@@ -1113,7 +1239,8 @@
     if (id && !requireAdmin()) return;
     state.editingId = id || null;
     var e = id ? DB.find('events', id) : null;
-    var f = e || { title: '', date: date || DB.today(), time: '09:00', type: 'meeting', note: '' };
+    var f = e ? JSON.parse(JSON.stringify(e)) : { title: '', date: date || DB.today(), time: '09:00', type: 'meeting', note: '' };
+    var restored = restoreDraft('eventForm', id, f);
     var types = { meeting: '会议', deadline: '截止日', share: '分享会', other: '其他' };
     openModal(modalHead(e ? '编辑日程' : '新增日程', '会议、截止日期与团队安排') +
       '<form id="eventForm"><div class="modal-body">' +
@@ -1125,6 +1252,8 @@
       '</div><div class="modal-foot"><button class="btn btn-outline" data-action="close-modal">取消</button>' +
       (isAdmin() && e ? '<button class="btn btn-danger" data-action="delete-event" data-id="' + e.id + '">删除日程</button>' : '') +
       '<button class="btn btn-primary" type="submit" form="eventForm">' + (e ? '保存修改' : '添加') + '</button></div></form>');
+    startDraft('eventForm', 'events', id, ['title', 'date']);
+    if (restored) draftHint('已恢复上次未保存的内容');
   }
 
   /* ---------- 公告 ---------- */
@@ -1149,7 +1278,8 @@
     if (!requireAdmin()) return;
     state.editingId = id || null;
     var a = id ? DB.find('announcements', id) : null;
-    var f = a || { title: '', content: '', author: (activeEmps()[0] || {}).name || '管理员', pinned: false };
+    var f = a ? JSON.parse(JSON.stringify(a)) : { title: '', content: '', author: (activeEmps()[0] || {}).name || '管理员', pinned: false };
+    var restored = restoreDraft('annForm', id, f);
     openModal(modalHead(a ? '编辑公告' : '发布公告', '公告将展示在首页与公告板块') +
       '<form id="annForm"><div class="modal-body">' +
       '<div class="form-group"><label class="form-label">标题<span class="req">*</span></label><input class="form-input" name="title" value="' + esc(f.title) + '" required></div>' +
@@ -1157,6 +1287,8 @@
       '<div class="form-row"><div class="form-group"><label class="form-label">发布人</label><input class="form-input" name="author" value="' + esc(f.author) + '"></div>' +
       '<div class="form-group"><label class="form-label">展示</label><label style="display:flex;align-items:center;gap:8px;margin-top:8px"><input type="checkbox" name="pinned"' + (f.pinned ? ' checked' : '') + '> 置顶显示</label></div></div>' +
       '</div>' + modalFoot(a ? '保存修改' : '发布', 'annForm') + '</form>');
+    startDraft('annForm', 'announcements', id, ['title', 'content']);
+    if (restored) draftHint('已恢复上次未保存的内容');
   }
 
   /* ---------- 资料库 ---------- */
@@ -1188,7 +1320,8 @@
     if (!requireAdmin()) return;
     state.editingId = id || null;
     var d = id ? DB.find('docs', id) : null;
-    var f = d || { title: '', category: '设计规范', url: '', desc: '', owner: '', updatedAt: DB.today() };
+    var f = d ? JSON.parse(JSON.stringify(d)) : { title: '', category: '设计规范', url: '', desc: '', owner: '', updatedAt: DB.today() };
+    var restored = restoreDraft('docForm', id, f);
     openModal(modalHead(d ? '编辑资料' : '添加资料', '可填写在线文档链接') +
       '<form id="docForm"><div class="modal-body">' +
       '<div class="form-group"><label class="form-label">资料名称<span class="req">*</span></label><input class="form-input" name="title" value="' + esc(f.title) + '" required></div>' +
@@ -1198,6 +1331,8 @@
       '<div class="form-group"><label class="form-label">说明</label><textarea class="form-textarea" name="desc">' + esc(f.desc) + '</textarea></div>' +
       '<div class="form-group"><label class="form-label">更新日期</label><input class="form-input" type="date" name="updatedAt" value="' + esc(f.updatedAt) + '"></div>' +
       '</div>' + modalFoot(d ? '保存修改' : '添加', 'docForm') + '</form>');
+    startDraft('docForm', 'docs', id, ['title']);
+    if (restored) draftHint('已恢复上次未保存的内容');
   }
 
   /* ---------- 设置 ---------- */
@@ -1275,7 +1410,19 @@
       '<button class="btn btn-outline" type="button" data-action="cloud-push"><i class="fa-solid fa-arrow-up"></i>上传当前数据</button>' +
       '<button class="btn btn-outline" type="button" data-action="cloud-pull"><i class="fa-solid fa-arrow-down"></i>从云端刷新</button>' +
       '<button class="btn btn-light" type="button" data-action="cloud-reset-config"><i class="fa-solid fa-rotate-left"></i>恢复部署配置</button>' +
-      '</div><p class="form-hint">上次同步：' + esc(cloud.lastSync || '尚未同步') + '。部署时在 `js/cloud-config.js` 填好 URL 和 key 后，成员打开网址会自动联网，无需任何设置。修改后采用按记录合并，约 5 秒自动同步一次。anon key 为公开键，适合内部可信团队。</p></form></div></div>';
+      '</div><p class="form-hint">上次同步：' + esc(cloud.lastSync || '尚未同步') + '。部署时在 `js/cloud-config.js` 填好 URL 和 key 后，成员打开网址会自动联网，无需任何设置。同步采用按记录增量：改一条只写一条，其他人改的记录不会覆盖你。anon key 为公开键，适合内部可信团队。</p></form></div></div>';
+
+    var dirtyCount = (window.DB && DB.dirtyEntries) ? DB.dirtyEntries().length : 0;
+    var stats = (window.CloudSync && CloudSync.stats) ? CloudSync.stats() : { rows: 0, pulls: 0, pushes: 0 };
+    html += '<div class="card" style="margin-top:18px"><div class="card-head"><div><h3>同步体检</h3><p>增量同步运行状态，用于排查多设备数据不一致</p></div></div><div class="card-body">' +
+      '<ul class="list">' +
+      '<li class="list-row"><i class="fa-solid fa-diagram-project" style="width:20px;color:#8b8bff"></i><div class="list-row-main"><div class="list-row-title">同步协议</div></div><strong>v' + esc(cloud.protocol || 2) + ' · 按记录增量</strong></li>' +
+      '<li class="list-row"><i class="fa-solid fa-layer-group" style="width:20px;color:#8b8bff"></i><div class="list-row-main"><div class="list-row-title">云端明细行</div></div><strong>' + esc(stats.rows || 0) + ' 条</strong></li>' +
+      '<li class="list-row"><i class="fa-solid fa-upload" style="width:20px;color:#8b8bff"></i><div class="list-row-main"><div class="list-row-title">本机待推送</div></div><strong>' + dirtyCount + ' 条</strong></li>' +
+      '<li class="list-row"><i class="fa-solid fa-clock-rotate-left" style="width:20px;color:#8b8bff"></i><div class="list-row-main"><div class="list-row-title">轮询间隔</div></div><strong>' + Math.round((cloud.pollMs || 15000) / 1000) + ' 秒</strong></li>' +
+      '</ul><div style="display:flex;gap:9px;flex-wrap:wrap;margin-top:12px">' +
+      '<button class="btn btn-outline" type="button" data-action="cloud-resync"><i class="fa-solid fa-arrows-rotate"></i>重新校准行清单</button>' +
+      '</div><p class="form-hint">空闲时轮询会自动降频（最长 45 秒），页面切到后台会暂停请求，回到前台立即补齐一次。</p></div></div>';
 
     html += '<div class="card" style="margin-top:18px"><div class="card-head"><div><h3>界面设置</h3><p>主题只保存在当前设备，不影响共享业务数据</p></div></div><div class="card-body">' +
       '<div style="display:flex;gap:9px;flex-wrap:wrap">' +
@@ -1469,6 +1616,16 @@
       }).catch(function (e) { toast('刷新失败：' + e.message, 'error'); });
       return;
     }
+    if (action === 'cloud-resync') {
+      if (!requireAdmin() || !window.CloudSync) return;
+      toast('正在重新校准云端行清单…', 'info');
+      CloudSync.pull(true).then(function (r) {
+        render();
+        if (!r || !r.ok) { toast('校准失败：' + ((r && r.msg) || '同步未完成'), 'error'); return; }
+        toast('行清单已校准（拉取 ' + (r.rows || 0) + ' 条变化记录）', 'info');
+      }).catch(function (e) { toast('校准失败：' + e.message, 'error'); });
+      return;
+    }
     if (action === 'export-data') { downloadBackup(false); toast('完整备份已下载到本机'); render(); return; }
     if (action === 'export-compact') { downloadBackup(true); toast('紧凑备份已下载到本机'); render(); return; }
     if (action === 'export-clear') {
@@ -1637,9 +1794,15 @@
 
   // 中文输入法组合期间不重绘，否则拼音输入会被打断
   var composing = false;
+  function inDraftForm(el) {
+    if (!draft || !el || !el.closest) return false;
+    var f = el.closest('form');
+    return !!(f && f.id === draft.form);
+  }
   document.addEventListener('compositionstart', function () { composing = true; });
   document.addEventListener('compositionend', function (e) {
     composing = false;
+    if (inDraftForm(e.target)) stageDraft(e.target);
     var cid = e.target && e.target.id;
     if (!cid) return;
     if (cid === 'repSearch') { state.repSearch = e.target.value; refreshRowsOnly('reports'); }
@@ -1648,6 +1811,7 @@
   });
   document.addEventListener('input', function (e) {
     if (composing) return;
+    if (inDraftForm(e.target)) stageDraft(e.target);
     var id = e.target.id;
     if (!id) return;
     if (id === 'repSearch') { state.repSearch = e.target.value; refreshRowsOnly('reports'); }
@@ -1656,6 +1820,7 @@
   });
   document.addEventListener('change', function (e) {
     var t = e.target;
+    if (inDraftForm(t)) stageDraft(t);
     if (t.classList && t.classList.contains('batch-check')) {
       var bt = t.dataset.batch, bid = t.dataset.id;
       var sel = (state.batchSel[bt] || []).slice();

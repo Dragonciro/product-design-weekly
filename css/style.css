@@ -414,6 +414,8 @@ table.data-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
 .modal-head p { margin: 3px 0 0; font-size: 11.5px; color: var(--muted-2); }
 .modal-body { padding: 20px 22px; }
 .modal-foot { display: flex; justify-content: flex-end; gap: 9px; padding: 15px 22px; border-top: 1px solid var(--border); background: rgba(8,14,28,.4); border-radius: 0 0 18px 18px; }
+.draft-hint { margin-right: auto; align-self: center; font-size: 11.5px; color: var(--muted-2); white-space: nowrap; }
+:root[data-theme="light"] .draft-hint { color: var(--muted); }
 .close-x { border: 0; background: transparent; color: var(--muted-2); font-size: 17px; padding: 4px; }
 .close-x:hover { color: #fda4af; }
 @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
