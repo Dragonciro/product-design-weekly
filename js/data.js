@@ -220,8 +220,39 @@
   }
 
   var COLLECTIONS = ['employees', 'reports', 'logs', 'checkins', 'tasks', 'announcements', 'events', 'docs'];
+  function migrateReportsToCheckins(obj) {
+    if (!obj.settings || typeof obj.settings !== 'object') obj.settings = {};
+    if (obj.settings.checkinsMigratedFromReports) return;
+    var reports = Array.isArray(obj.reports) ? obj.reports : [];
+    var tasks = Array.isArray(obj.tasks) ? obj.tasks : [];
+    if (!Array.isArray(obj.checkins) || !obj.checkins.length) {
+      obj.checkins = reports.map(function (r) {
+        var range = weekRange(r.week);
+        var day = String(r.createdAt || '').slice(0, 10);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || (range.start && (day < range.start || day > range.end))) {
+          day = range.start || localISO(new Date());
+        }
+        var task = tasks.find(function (t) { return t.project === r.project || t.category === r.category; });
+        var text = [r.completed, r.progress].filter(Boolean).join('；');
+        return {
+          id: uid('ck'),
+          employeeId: r.employeeId,
+          taskId: task ? task.id : '',
+          date: day,
+          hours: Number(r.hours) || 0,
+          status: r.status === 'submitted' ? 'done' : 'progress',
+          content: text || r.project || '历史周报转入',
+          project: r.project || (task ? task.project : ''),
+          category: r.category || (task ? task.category : ''),
+          createdAt: r.createdAt || (day + ' 18:00')
+        };
+      });
+    }
+    obj.settings.checkinsMigratedFromReports = true;
+  }
   function normalize(obj) {
     COLLECTIONS.forEach(function (k) { if (!Array.isArray(obj[k])) obj[k] = []; });
+    migrateReportsToCheckins(obj);
     return obj;
   }
 

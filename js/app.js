@@ -112,7 +112,7 @@
   }
   function openLogin() {
     openModal(
-      modalHead('管理员登录', '管理员可维护员工信息、周报与系统设置') +
+      modalHead('管理员登录', '管理员可维护员工档案、任务选项、数据与系统设置') +
       '<form id="loginForm">' +
       '<div class="modal-body"><div class="form-group"><label class="form-label">管理员密码<span class="req">*</span></label>' +
       '<input class="form-input" type="password" id="adminPwd" name="adminPwd" placeholder="请输入管理员密码" autocomplete="off" required autofocus></div>' +
@@ -145,6 +145,20 @@
   }
   var CATEGORIES = ['产品设计', '视觉设计', '交互设计', '用户研究', '研发协作', '会议协作', '其他'];
   var PROJECTS = ['会员中心改版', '设计系统 2.0', '移动端体验优化', '数据看板', '品牌升级', '官网专题'];
+  function parseOptionLines(text, fallback) {
+    var list = String(text == null ? '' : text).split(/[\n,，]/).map(function (x) { return x.trim(); }).filter(Boolean);
+    var seen = {}, out = [];
+    list.forEach(function (x) { if (!seen[x]) { seen[x] = 1; out.push(x); } });
+    return out.length ? out : fallback.slice();
+  }
+  function taskTypes() {
+    var s = (DB.state && DB.state.settings) || {};
+    return parseOptionLines(s.taskTypes, CATEGORIES);
+  }
+  function projectList() {
+    var s = (DB.state && DB.state.settings) || {};
+    return parseOptionLines(s.projects, PROJECTS);
+  }
   function options(list, selected) {
     return list.map(function (x) {
       return '<option value="' + esc(x) + '"' + (x === selected ? ' selected' : '') + '>' + esc(x) + '</option>';
@@ -170,7 +184,7 @@
     $('#adminBtn').classList.toggle('is-admin', isAdmin());
     $('#adminBtnText').textContent = isAdmin() ? '管理员已登录' : '管理员登录';
     $('#sideMode').textContent = isAdmin() ? '管理员模式' : '访客模式';
-    $('#sideModeDesc').textContent = isAdmin() ? '可编辑全部门资料' : '登录管理员可编辑资料';
+    $('#sideModeDesc').textContent = isAdmin() ? '可维护员工、选项与数据' : '任务打卡全员可用';
     $('#todayText').textContent = DB.today().replace(/-/g, '/');
     var cloudOn = !!(window.CloudSync && CloudSync.isEnabled());
     $('#cloudChip').classList.toggle('online', cloudOn);
@@ -435,13 +449,13 @@
     var r = id ? DB.find('reports', id) : null;
     if (id && !requireAdmin()) return;
     if (!activeEmps().length) { toast('请先添加员工档案', 'error'); return; }
-    var f = r || { employeeId: activeEmps()[0].id, week: DB.currentWeek(), project: PROJECTS[0], category: CATEGORIES[0], hours: 40, completed: '', progress: '', plan: '', issues: '', support: '', urgency: '中', importance: '中', status: 'submitted' };
+    var f = r || { employeeId: activeEmps()[0].id, week: DB.currentWeek(), project: projectList()[0], category: taskTypes()[0], hours: 40, completed: '', progress: '', plan: '', issues: '', support: '', urgency: '中', importance: '中', status: 'submitted' };
     openModal(modalHead(r ? '编辑周报' : '填写工作周报', r ? '管理员编辑模式' : '请选择自己的信息，填写本周工作内容') +
       '<form id="reportForm"><div class="modal-body">' +
       '<div class="form-row"><div class="form-group"><label class="form-label">填写人<span class="req">*</span></label><select class="form-select" name="employeeId" style="width:100%" required>' + empOptions(f.employeeId) + '</select></div>' +
       '<div class="form-group"><label class="form-label">周次<span class="req">*</span></label><input class="form-input" type="week" name="week" value="' + esc(f.week) + '" required></div></div>' +
-      '<div class="form-row"><div class="form-group"><label class="form-label">所属项目</label><select class="form-select" name="project" style="width:100%">' + options(PROJECTS, f.project) + '</select></div>' +
-      '<div class="form-group"><label class="form-label">工作类型</label><select class="form-select" name="category" style="width:100%">' + options(CATEGORIES, f.category) + '</select></div></div>' +
+      '<div class="form-row"><div class="form-group"><label class="form-label">所属项目</label><select class="form-select" name="project" style="width:100%">' + options(projectList(), f.project) + '</select></div>' +
+      '<div class="form-group"><label class="form-label">工作类型</label><select class="form-select" name="category" style="width:100%">' + options(taskTypes(), f.category) + '</select></div></div>' +
       '<div class="form-row"><div class="form-group"><label class="form-label">紧急程度</label><select class="form-select" name="urgency" style="width:100%">' + options(PRIO_LEVELS, f.urgency || '中') + '</select></div>' +
       '<div class="form-group"><label class="form-label">重要程度</label><select class="form-select" name="importance" style="width:100%">' + options(PRIO_LEVELS, f.importance || '中') + '</select></div></div>' +
       '<div class="form-group"><label class="form-label">本周工作时间（小时）</label><input class="form-input" type="number" name="hours" min="0" max="80" step="0.5" value="' + esc(f.hours) + '"></div>' +
@@ -481,7 +495,7 @@
     html += '<div class="card"><div class="toolbar">' +
       '<div class="search-box"><i class="fa-solid fa-magnifying-glass"></i><input id="logSearch" placeholder="搜索工作内容 / 项目" value="' + esc(state.logSearch || '') + '"></div>' +
       '<select class="form-select" id="logEmp"><option value="">全部成员</option>' + activeEmps().map(function (e) { return '<option value="' + e.id + '"' + (state.logEmp === e.id ? ' selected' : '') + '>' + esc(e.name) + '</option>'; }).join('') + '</select>' +
-      '<select class="form-select" id="logCat"><option value="">全部类型</option>' + CATEGORIES.map(function (c) { return '<option' + (state.logCat === c ? ' selected' : '') + '>' + esc(c) + '</option>'; }).join('') + '</select>' +
+      '<select class="form-select" id="logCat"><option value="">全部类型</option>' + taskTypes().map(function (c) { return '<option' + (state.logCat === c ? ' selected' : '') + '>' + esc(c) + '</option>'; }).join('') + '</select>' +
       '<button class="btn btn-outline btn-sm" data-action="clear-log-filter">重置</button></div>' + batchBar('logs');
     var kw = (state.logSearch || '').toLowerCase();
     var rows = logs.filter(function (l) {
@@ -507,8 +521,8 @@
       '<form id="logForm"><div class="modal-body">' +
       '<div class="form-row"><div class="form-group"><label class="form-label">成员<span class="req">*</span></label><select class="form-select" name="employeeId" style="width:100%" required>' + empOptions(activeEmps()[0].id) + '</select></div>' +
       '<div class="form-group"><label class="form-label">日期<span class="req">*</span></label><input class="form-input" type="date" name="date" value="' + DB.today() + '" required></div></div>' +
-      '<div class="form-row"><div class="form-group"><label class="form-label">项目</label><select class="form-select" name="project" style="width:100%">' + options(PROJECTS) + '</select></div>' +
-      '<div class="form-group"><label class="form-label">工作类型</label><select class="form-select" name="category" style="width:100%">' + options(CATEGORIES) + '</select></div></div>' +
+      '<div class="form-row"><div class="form-group"><label class="form-label">项目</label><select class="form-select" name="project" style="width:100%">' + options(projectList()) + '</select></div>' +
+      '<div class="form-group"><label class="form-label">工作类型</label><select class="form-select" name="category" style="width:100%">' + options(taskTypes()) + '</select></div></div>' +
       '<div class="form-group"><label class="form-label">工作内容<span class="req">*</span></label><textarea class="form-textarea" name="content" placeholder="简要描述今天完成的工作" required></textarea></div>' +
       '<div class="form-group"><label class="form-label">耗时（小时）</label><input class="form-input" type="number" name="hours" min="0" max="24" step="0.5" value="2"></div>' +
       '</div>' + modalFoot('保存记录', 'logForm') + '</form>');
@@ -524,7 +538,6 @@
     return html;
   }
   function openCheckinForm(id, taskId) {
-    if (id && !requireAdmin()) return;
     var c = id ? DB.find('checkins', id) : null;
     if (!activeEmps().length) { toast('请先添加员工档案', 'error'); return; }
     if (!DB.list('tasks').length) { toast('请先在任务看板创建任务', 'error'); return; }
@@ -534,7 +547,7 @@
       taskId: taskId || DB.list('tasks')[0].id,
       date: DB.today(), hours: 2, status: 'progress', content: ''
     };
-    openModal(modalHead(c ? '编辑打卡' : '任务打卡', c ? '管理员编辑模式' : '选择自己的任务，随时记录进展') +
+    openModal(modalHead(c ? '编辑打卡' : '任务打卡', c ? '修改本次任务进展，汇总会自动更新' : '选择任务，随时记录进展') +
       '<form id="checkinForm"><div class="modal-body">' +
       '<div class="form-row"><div class="form-group"><label class="form-label">打卡人<span class="req">*</span></label><select class="form-select" name="employeeId" style="width:100%" required>' + empOptions(f.employeeId) + '</select></div>' +
       '<div class="form-group"><label class="form-label">关联任务<span class="req">*</span></label><select class="form-select" name="taskId" style="width:100%" required>' + taskOptions(f.taskId) + '</select></div></div>' +
@@ -565,7 +578,7 @@
       '<select class="form-select" id="ckTask"><option value="">全部任务</option>' + DB.list('tasks').map(function (t) { return '<option value="' + t.id + '"' + (state.ckTask === t.id ? ' selected' : '') + '>' + esc(t.title) + '</option>'; }).join('') + '</select>' +
       '<select class="form-select" id="ckStatus"><option value="">全部状态</option>' + Object.keys(CHECKIN_STATUS).map(function (k) { return '<option value="' + k + '"' + (state.ckStatus === k ? ' selected' : '') + '>' + CHECKIN_STATUS[k] + '</option>'; }).join('') + '</select>' +
       '<button class="btn btn-outline btn-sm" data-action="clear-checkin-filter">重置</button></div>' + batchBar('checkins');
-    html += '<div class="table-wrap"><table class="data-table"><thead><tr><th>' + batchAllBox('checkins', rows.map(function (c) { return c.id; })) + '</th><th>日期</th><th>打卡人</th><th>关联任务</th><th>工作内容</th><th>状态</th><th>工时</th>' + (isAdmin() ? '<th class="text-right">操作</th>' : '') + '</tr></thead><tbody>';
+    html += '<div class="table-wrap"><table class="data-table"><thead><tr><th>' + batchAllBox('checkins', rows.map(function (c) { return c.id; })) + '</th><th>日期</th><th>打卡人</th><th>关联任务</th><th>工作内容</th><th>状态</th><th>工时</th><th class="text-right">操作</th></tr></thead><tbody>';
     if (!rows.length) html += '<tr><td colspan="8"><div class="empty-state"><i class="fa-regular fa-circle-check"></i><strong>暂无打卡记录</strong><p>到任务看板选择任务，随时记录进展</p></div></td></tr>';
     rows.forEach(function (c) {
       var t = DB.find('tasks', c.taskId);
@@ -575,7 +588,7 @@
         '<td style="max-width:360px">' + esc(c.content) + '</td>' +
         '<td><span class="badge ' + (c.status === 'done' ? 'green' : c.status === 'blocked' ? 'red' : 'blue') + '">' + esc(CHECKIN_STATUS[c.status] || '推进中') + '</span></td>' +
         '<td class="nowrap">' + esc(c.hours) + ' h</td>' +
-        (isAdmin() ? '<td><div class="row-actions"><button class="icon-btn" data-action="edit-checkin" data-id="' + c.id + '" title="编辑"><i class="fa-solid fa-pen"></i></button><button class="icon-btn danger" data-action="delete-checkin" data-id="' + c.id + '" title="删除"><i class="fa-solid fa-trash"></i></button></div></td>' : '') + '</tr>';
+        '<td><div class="row-actions"><button class="icon-btn" data-action="edit-checkin" data-id="' + c.id + '" title="编辑"><i class="fa-solid fa-pen"></i></button><button class="icon-btn danger" data-action="delete-checkin" data-id="' + c.id + '" title="删除"><i class="fa-solid fa-trash"></i></button></div></td>' + '</tr>';
     });
     html += '</tbody></table></div></div>';
     return html;
@@ -660,7 +673,7 @@
   function viewTasks() {
     var tasks = DB.list('tasks'), checkins = DB.list('checkins');
     var html = '<div class="page-head"><div><h2>任务看板</h2><p>共 ' + tasks.length + ' 项任务，' + tasks.filter(function (t) { return t.status !== 'done'; }).length + ' 项待处理 · 打卡会自动更新任务状态</p></div>' +
-      '<div class="head-actions">' + (isAdmin() ? '<button class="btn btn-primary" data-action="open-task-form"><i class="fa-solid fa-plus"></i>新建任务</button>' : '') + '</div></div>';
+      '<div class="head-actions"><button class="btn btn-primary" data-action="open-task-form"><i class="fa-solid fa-plus"></i>发布任务</button></div></div>';
     html += batchBar('tasks') + '<div class="kanban">';
     ['todo', 'doing', 'done'].forEach(function (st) {
       var list = tasks.filter(function (t) { return t.status === st; });
@@ -680,7 +693,7 @@
           '<button data-action="open-checkin-form" data-task="' + t.id + '"><i class="fa-solid fa-circle-check"></i> 打卡</button>' +
           (t.status !== 'todo' ? '<button data-action="task-move" data-id="' + t.id + '" data-dir="-1"><i class="fa-solid fa-arrow-left"></i> 退回</button>' : '') +
           (t.status !== 'done' ? '<button data-action="task-move" data-id="' + t.id + '" data-dir="1"><i class="fa-solid fa-arrow-right"></i> 推进</button>' : '') +
-          (isAdmin() ? '<button data-action="edit-task" data-id="' + t.id + '"><i class="fa-solid fa-pen"></i> 编辑</button><button data-action="delete-task" data-id="' + t.id + '"><i class="fa-solid fa-trash"></i> 删除</button>' : '') +
+          '<button data-action="edit-task" data-id="' + t.id + '"><i class="fa-solid fa-pen"></i> 编辑</button><button data-action="delete-task" data-id="' + t.id + '"><i class="fa-solid fa-trash"></i> 删除</button>' +
           '</div></div>';
       });
       if (!list.length) html += '<div class="small muted" style="text-align:center;padding:28px 0">暂无任务</div>';
@@ -690,9 +703,8 @@
     return html;
   }
   function openTaskForm(id) {
-    if (!requireAdmin()) return;
     var t = id ? DB.find('tasks', id) : null;
-    var f = t || { title: '', description: '', assigneeId: (activeEmps()[0] || {}).id, priority: 'medium', status: 'todo', dueDate: DB.localISO(DB.dayOffset(5)), urgency: '中', importance: '中', project: PROJECTS[0], category: CATEGORIES[0] };
+    var f = t || { title: '', description: '', assigneeId: (activeEmps()[0] || {}).id, priority: 'medium', status: 'todo', dueDate: DB.localISO(DB.dayOffset(5)), urgency: '中', importance: '中', project: projectList()[0], category: taskTypes()[0] };
     openModal(modalHead(t ? '编辑任务' : '新建任务', '任务将展示在团队看板中') +
       '<form id="taskForm"><div class="modal-body">' +
       '<div class="form-group"><label class="form-label">任务名称<span class="req">*</span></label><input class="form-input" name="title" value="' + esc(f.title) + '" required></div>' +
@@ -703,9 +715,9 @@
       '<div class="form-group"><label class="form-label">状态</label><select class="form-select" name="status" style="width:100%">' + Object.keys(TASK_STATUS).map(function (k) { return '<option value="' + k + '"' + (f.status === k ? ' selected' : '') + '>' + TASK_STATUS[k] + '</option>'; }).join('') + '</select></div></div>' +
       '<div class="form-row"><div class="form-group"><label class="form-label">紧急程度</label><select class="form-select" name="urgency" style="width:100%">' + options(PRIO_LEVELS, f.urgency || '中') + '</select></div>' +
       '<div class="form-group"><label class="form-label">重要程度</label><select class="form-select" name="importance" style="width:100%">' + options(PRIO_LEVELS, f.importance || '中') + '</select></div></div>' +
-      '<div class="form-row"><div class="form-group"><label class="form-label">所属项目</label><select class="form-select" name="project" style="width:100%">' + options(PROJECTS, f.project || PROJECTS[0]) + '</select></div>' +
-      '<div class="form-group"><label class="form-label">工作类型</label><select class="form-select" name="category" style="width:100%">' + options(CATEGORIES, f.category || CATEGORIES[0]) + '</select></div></div>' +
-      '</div>' + modalFoot(t ? '保存修改' : '创建任务', 'taskForm') + '</form>');
+      '<div class="form-row"><div class="form-group"><label class="form-label">所属项目</label><select class="form-select" name="project" style="width:100%">' + options(projectList(), f.project || projectList()[0]) + '</select></div>' +
+      '<div class="form-group"><label class="form-label">工作类型</label><select class="form-select" name="category" style="width:100%">' + options(taskTypes(), f.category || taskTypes()[0]) + '</select></div></div>' +
+      '</div>' + modalFoot(t ? '保存修改' : '发布任务', 'taskForm') + '</form>');
   }
 
   /* ---------- 日程日历 ---------- */
@@ -899,9 +911,11 @@
     ];
     var html = '<div class="page-head"><div><h2>数据与设置</h2><p>数据保存在当前浏览器本地存储中，可导出备份</p></div></div>';
     html += '<div class="grid" style="grid-template-columns:1.1fr 1fr">' +
-      '<div class="card"><div class="card-head"><div><h3>系统设置</h3><p>部门名称与管理员密码</p></div></div><div class="card-body">' +
+      '<div class="card"><div class="card-head"><div><h3>系统设置</h3><p>部门名称、管理员密码与任务选项</p></div></div><div class="card-body">' +
       '<form id="settingsForm"><div class="form-group"><label class="form-label">部门名称</label><input class="form-input" name="deptName" value="' + esc(s.deptName) + '"></div>' +
       '<div class="form-group"><label class="form-label">管理员密码</label><input class="form-input" name="adminPassword" value="' + esc(s.adminPassword) + '"><p class="form-hint">修改后请使用新密码登录管理员模式</p></div>' +
+      '<div class="form-group"><label class="form-label">项目选项</label><textarea class="form-textarea" name="projects" rows="4">' + esc((s.projects && s.projects.length ? s.projects : PROJECTS).join('\n')) + '</textarea><p class="form-hint">每行一个项目，保存后所有人发布/编辑任务时可选择。</p></div>' +
+      '<div class="form-group"><label class="form-label">任务类型选项</label><textarea class="form-textarea" name="taskTypes" rows="4">' + esc((s.taskTypes && s.taskTypes.length ? s.taskTypes : CATEGORIES).join('\n')) + '</textarea><p class="form-hint">每行一个类型，保存后成为任务表单中的“工作类型”。</p></div>' +
       '<button class="btn btn-primary" type="submit"><i class="fa-solid fa-floppy-disk"></i>保存设置</button></form></div></div>' +
       '<div class="card"><div class="card-head"><div><h3>数据概览</h3><p>当前本地存储中的记录数量</p></div></div><div class="card-body"><ul class="list">' +
       colls.map(function (c) { return '<li class="list-row"><i class="fa-solid ' + c[2] + '" style="width:20px;color:#8b8bff"></i><div class="list-row-main"><div class="list-row-title">' + c[1] + '</div></div><strong>' + DB.list(c[0]).length + ' 条</strong></li>'; }).join('') +
@@ -964,7 +978,6 @@
     if (action === 'open-checkin-form') { openCheckinForm(null, el.dataset.task); return; }
     if (action === 'edit-checkin') { openCheckinForm(id); return; }
     if (action === 'delete-checkin') {
-      if (!requireAdmin()) return;
       confirmAction('确定删除这条打卡记录吗？周汇总会自动重新计算。', function () { DB.remove('checkins', id); render(); toast('打卡已删除'); });
       return;
     }
@@ -1009,7 +1022,6 @@
     }
     if (action === 'edit-task') { openTaskForm(id); return; }
     if (action === 'delete-task') {
-      if (!requireAdmin()) return;
       confirmAction('确定删除该任务吗？', function () { DB.remove('tasks', id); render(); toast('任务已删除'); });
       return;
     }
@@ -1107,8 +1119,8 @@
     }
     if (action === 'batch-clear') { state.batchSel[el.dataset.type] = []; render(); return; }
     if (action === 'batch-delete') {
-      if (!requireAdmin()) return;
       var bt = el.dataset.type;
+      if (bt !== 'checkins' && bt !== 'tasks' && !requireAdmin()) return;
       var ids2 = state.batchSel[bt] || [];
       if (!ids2.length) return;
       confirmAction('确定删除选中的 ' + ids2.length + ' 条记录吗？此操作不可撤销。', function () {
@@ -1174,7 +1186,7 @@
       state.editingId = null; closeModal(); render(); return;
     }
     if (name === 'taskForm') {
-      var taskData = { title: d.title.trim(), description: d.description.trim(), assigneeId: d.assigneeId, priority: d.priority, status: d.status, dueDate: d.dueDate, urgency: d.urgency || '中', importance: d.importance || '中', project: d.project || PROJECTS[0], category: d.category || CATEGORIES[0] };
+      var taskData = { title: d.title.trim(), description: d.description.trim(), assigneeId: d.assigneeId, priority: d.priority, status: d.status, dueDate: d.dueDate, urgency: d.urgency || '中', importance: d.importance || '中', project: d.project || projectList()[0], category: d.category || taskTypes()[0] };
       if (state.editingId) { DB.update('tasks', state.editingId, taskData); toast('任务已更新'); }
       else { taskData.createdAt = nowStamp(); DB.add('tasks', taskData); toast('任务已创建'); }
       state.editingId = null; closeModal(); render(); return;
@@ -1200,8 +1212,10 @@
     if (name === 'settingsForm') {
       DB.state.settings.deptName = d.deptName.trim();
       DB.state.settings.adminPassword = d.adminPassword.trim();
+      DB.state.settings.projects = parseOptionLines(d.projects, PROJECTS);
+      DB.state.settings.taskTypes = parseOptionLines(d.taskTypes, CATEGORIES);
       DB.state.settings.updatedAt = DB.today();
-      DB.save(); toast('设置已保存'); render(); return;
+      DB.save(); toast('设置已保存，任务选项已更新'); render(); return;
     }
     if (name === 'cloudForm') {
       if (!requireAdmin() || !window.CloudSync) return;

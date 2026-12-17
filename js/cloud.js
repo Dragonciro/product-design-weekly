@@ -53,11 +53,14 @@
     if (!res.ok) throw new Error(errText(res, await res.text()));
     var rows = await res.json();
     if (rows && rows.length && rows[0].payload) {
+      var remoteMigrated = !!(rows[0].payload.settings && rows[0].payload.settings.checkinsMigratedFromReports);
       applying = true;
       try { global.DB.importJSON(JSON.stringify(rows[0].payload)); }
       finally { applying = false; }
+      var localMigrated = !!(global.DB.state.settings && global.DB.state.settings.checkinsMigratedFromReports);
       cfg.lastSync = rows[0].updated_at || new Date().toISOString();
       save();
+      if (localMigrated && !remoteMigrated) schedulePush();
       return { ok: true, remote: true, updatedAt: cfg.lastSync };
     }
     var created = await push(true);
