@@ -14,7 +14,7 @@
     settings: ['数据与设置', '备份导入、管理员设置']
   };
 
-  var state = { view: 'dashboard', modal: null, confirmCb: null, calMonth: null, batchSel: {}, taskEmp: '' };
+  var state = { view: 'dashboard', modal: null, confirmCb: null, calMonth: null, batchSel: {}, taskEmp: '', visWeek: '', panelEmp: '' };
   var maskArmed = false;
   var PRIO_LEVELS = ['高', '中', '低'];
   var CHECKIN_STATUS = { progress: '推进中', done: '已完成', blocked: '受阻' };
@@ -188,6 +188,49 @@
     for (var i = 0; i < (n || 8); i++) arr.push(DB.weekKeyOf(DB.dayOffset(-i * 7)));
     return arr;
   }
+
+  /* ---------- 周次口径：所有可视化默认按“当周”统计 ---------- */
+  function visWeek() { return state.visWeek || DB.currentWeek(); }
+  function isCurrentWeek(w) { return (w || visWeek()) === DB.currentWeek(); }
+  function weekText(w) { return isCurrentWeek(w) ? '本周' : '所选周'; }
+  function weekRangeText(w) {
+    var r = DB.weekRange(w || visWeek());
+    return r.start ? r.start.replace(/-/g, '/') + ' 至 ' + r.end.replace(/-/g, '/') : String(w || '');
+  }
+  function prevWeekKey(w) {
+    var r = DB.weekRange(w || visWeek());
+    if (!r.start) return DB.currentWeek();
+    var d = new Date(r.start + 'T12:00:00');
+    d.setDate(d.getDate() - 7);
+    return DB.weekKeyOf(d);
+  }
+  function checkinsOfWeek(w) {
+    var r = DB.weekRange(w || visWeek());
+    if (!r.start) return [];
+    return DB.list('checkins').filter(function (c) { return c.date >= r.start && c.date <= r.end; });
+  }
+  function tasksOfWeek(w) {
+    var r = DB.weekRange(w || visWeek());
+    if (!r.start) return [];
+    return DB.list('tasks').filter(function (t) { return !!t.dueDate && t.dueDate >= r.start && t.dueDate <= r.end; });
+  }
+  function weekOptionsHtml(selected, count) {
+    var weeks = recentWeeks(count || 12);
+    if (selected && weeks.indexOf(selected) < 0) weeks.unshift(selected);
+    return weeks.map(function (w) {
+      var r = DB.weekRange(w);
+      return '<option value="' + esc(w) + '"' + (w === selected ? ' selected' : '') + '>' +
+        esc((r.start ? r.start.replace(/-/g, '/') + ' 至 ' + r.end.replace(/-/g, '/') : w) + ' · ' + w) + '</option>';
+    }).join('');
+  }
+  function weekFilterBar(id, hint) {
+    var w = visWeek();
+    return '<div class="card" style="margin-bottom:14px"><div class="toolbar" style="align-items:center">' +
+      '<span class="small muted"><i class="fa-regular fa-calendar"></i> 统计周次</span>' +
+      '<select class="form-select" id="' + id + '">' + weekOptionsHtml(w) + '</select>' +
+      '<span class="small muted">' + esc(hint || ('默认显示当周数据（' + weekRangeText(w) + '），趋势图保留近 8 周对比')) + '</span>' +
+      '</div></div>';
+  }
   function weekOptions(selected, includeAll) {
     var html = includeAll ? '<option value="">全部周次</option>' : '';
     recentWeeks(12).forEach(function (w) {
@@ -265,27 +308,29 @@
   }
 
   /* ---------- 首页 BI 看板 ---------- */
-  function stats() {
-    var monday = DB.localISO(DB.mondayOf(new Date()));
-    var lastMonday = DB.localISO(DB.dayOffset(-7 - ((new Date().getDay() || 7) - 1)));
+  function stats(week) {
+    var w = week || visWeek();
     var checkins = DB.list('checkins');
     var today = DB.today();
-    var weekCheckins = checkins.filter(function (c) { return c.date >= monday && c.date <= today; });
-    var prevCheckins = checkins.filter(function (c) { return c.date >= lastMonday && c.date < monday; });
+    var weekCheckins = checkinsOfWeek(w);
+    var prevCheckins = checkinsOfWeek(prevWeekKey(w));
     var hours = weekCheckins.reduce(function (sum, c) { return sum + (Number(c.hours) || 0); }, 0);
     var activeIds = {};
     weekCheckins.forEach(function (c) { activeIds[c.employeeId] = 1; });
-    var tasks = DB.list('tasks');
+    var weekTasks = tasksOfWeek(w);
     return {
-      curWeek: DB.currentWeek(),
+      curWeek: w,
+      weekLabel: weekText(w),
+      weekRange: weekRangeText(w),
       todayCount: checkins.filter(function (c) { return c.date === today; }).length,
       weekCount: weekCheckins.length,
       prevCount: prevCheckins.length,
       activePeople: Object.keys(activeIds).length,
       hours: Math.round(hours * 10) / 10,
       weekCheckins: weekCheckins,
-      pendingTasks: tasks.filter(function (t) { return t.status !== 'done'; }).length,
-      doneTasks: tasks.filter(function (t) { return t.status === 'done'; }).length
+      weekTasks: weekTasks,
+      pendingTasks: weekTasks.filter(function (t) { return t.status !== 'done'; }).length,
+      doneTasks: weekTasks.filter(function (t) { return t.status === 'done'; }).length
     };
   }
   function kpiCard(opts) {
@@ -297,40 +342,44 @@
       '<div class="kpi-foot">' + esc(opts.foot) + '</div></div>';
   }
   function viewDashboard() {
-    var s = stats();
+    var w = visWeek();
+    var s = stats(w);
     var delta = s.weekCount - s.prevCount;
     var anns = DB.list('announcements').slice().sort(function (a, b) { return (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0); }).slice(0, 3);
-    var latest = DB.list('checkins').slice().sort(function (a, b) { return (b.date + b.createdAt).localeCompare(a.date + a.createdAt); }).slice(0, 5);
+    var latest = s.weekCheckins.slice().sort(function (a, b) { return (b.date + b.createdAt).localeCompare(a.date + a.createdAt); }).slice(0, 5);
     var upcoming = DB.list('events').filter(function (e) { return e.date >= DB.today(); })
       .sort(function (a, b) { return (a.date + a.time).localeCompare(b.date + b.time); }).slice(0, 3);
 
-    var html = '<div class="page-head"><div><h2>部门运营概览</h2><p>欢迎回来，数据来自每日任务打卡 · ' + esc(DB.weekLabel(s.curWeek)) + '</p></div>' +
+    var html = '<div class="page-head"><div><h2>部门运营概览</h2><p>欢迎回来，数据来自每日任务打卡 · ' + esc(s.weekLabel) + '（' + esc(s.weekRange) + '）</p></div>' +
       '<div class="head-actions">' +
       '<button class="btn btn-outline" data-action="open-checkin-form"><i class="fa-solid fa-circle-check"></i>任务打卡</button>' +
       '<button class="btn btn-outline" data-action="open-task-form"><i class="fa-solid fa-list-check"></i>建任务</button>' +
       '<button class="btn btn-primary" data-view="summary"><i class="fa-solid fa-chart-simple"></i>工作汇总</button>' +
       '</div></div>';
 
+    html += weekFilterBar('visWeek');
     html += '<div class="grid kpi-grid">' +
-      kpiCard({ icon: 'fa-circle-check', bg: 'rgba(124,124,255,.16)', color: '#a5b4fc', trend: '今日 ' + s.todayCount + ' 次', value: s.weekCount, label: '本周打卡次数', foot: '每日记录任务进展' }) +
-      kpiCard({ icon: 'fa-clock', bg: 'rgba(52,211,153,.14)', color: '#6ee7b7', trend: (delta >= 0 ? '+' : '') + delta + ' 次', warn: delta < 0, value: s.hours, label: '本周投入工时', foot: '由打卡记录自动汇总' }) +
-      kpiCard({ icon: 'fa-users', bg: 'rgba(251,191,36,.14)', color: '#fcd34d', trend: '共 ' + activeEmps().length + ' 人', value: s.activePeople, label: '本周活跃成员', foot: '有打卡记录的成员数' }) +
-      kpiCard({ icon: 'fa-list-check', bg: 'rgba(167,139,250,.16)', color: '#c4b5fd', trend: '完成 ' + s.doneTasks, value: s.pendingTasks, label: '进行中任务', foot: '打卡可推进任务状态' }) +
+      kpiCard({ icon: 'fa-circle-check', bg: 'rgba(124,124,255,.16)', color: '#a5b4fc', trend: '今日 ' + s.todayCount + ' 次', value: s.weekCount, label: s.weekLabel + '打卡次数', foot: '每日记录任务进展' }) +
+      kpiCard({ icon: 'fa-clock', bg: 'rgba(52,211,153,.14)', color: '#6ee7b7', trend: (delta >= 0 ? '+' : '') + delta + ' 次', warn: delta < 0, value: s.hours, label: s.weekLabel + '投入工时', foot: '由打卡记录自动汇总' }) +
+      kpiCard({ icon: 'fa-users', bg: 'rgba(251,191,36,.14)', color: '#fcd34d', trend: '共 ' + activeEmps().length + ' 人', value: s.activePeople, label: s.weekLabel + '活跃成员', foot: '有打卡记录的成员数' }) +
+      kpiCard({ icon: 'fa-list-check', bg: 'rgba(167,139,250,.16)', color: '#c4b5fd', trend: '完成 ' + s.doneTasks, value: s.pendingTasks, label: s.weekLabel + '待完成任务', foot: '按任务截止日期统计' }) +
       '</div>';
 
     html += '<div class="grid chart-grid">' +
-      '<div class="card chart-card span-8"><div class="card-head"><div><h3>打卡与工时趋势</h3><p>近 8 周打卡次数与投入工时 · 点击柱子查看该周任务明细</p></div><div style="display:flex;gap:6px;align-items:center"><button class="btn btn-light btn-sm" data-action="open-week-detail" data-week="' + esc(s.curWeek) + '">本周明细</button><span class="badge blue">近 8 周</span></div></div>' +
+      '<div class="card chart-card span-8"><div class="card-head"><div><h3>打卡与工时趋势</h3><p>近 8 周打卡次数与投入工时 · 高亮柱为' + esc(s.weekLabel) + ' · 点击柱子查看该周任务明细</p></div><div style="display:flex;gap:6px;align-items:center"><button class="btn btn-light btn-sm" data-action="open-week-detail" data-week="' + esc(s.curWeek) + '">' + esc(s.weekLabel) + '明细</button><span class="badge blue">近 8 周</span></div></div>' +
       '<div class="card-body"><div class="chart-box"><canvas id="chartTrend"></canvas></div></div></div>' +
-      '<div class="card chart-card span-4"><div class="card-head"><div><h3>工作类型分布</h3><p>本周打卡工时占比</p></div></div>' +
+      '<div class="card chart-card span-4"><div class="card-head"><div><h3>工作类型分布</h3><p>' + esc(s.weekLabel) + '打卡工时占比</p></div></div>' +
       '<div class="card-body"><div class="chart-box"><canvas id="chartCategory"></canvas></div></div></div>' +
-      '<div class="card chart-card span-8"><div class="card-head"><div><h3>成员工作量排行</h3><p>本周各成员打卡工时（小时）</p></div></div>' +
+      '<div class="card chart-card span-8"><div class="card-head"><div><h3>成员工作量排行</h3><p>' + esc(s.weekLabel) + '各成员打卡工时（小时）</p></div></div>' +
       '<div class="card-body"><div class="chart-box"><canvas id="chartWorkload"></canvas></div></div></div>' +
-      '<div class="card chart-card span-4"><div class="card-head"><div><h3>任务状态</h3><p>团队任务完成情况</p></div></div>' +
-      '<div class="card-body"><div class="chart-box"><canvas id="chartTasks"></canvas></div></div></div>' +
+      '<div class="card chart-card span-4"><div class="card-head"><div><h3>任务状态</h3><p>' + esc(s.weekLabel) + '到期任务完成情况</p></div></div>' +
+      (s.weekTasks.length
+        ? '<div class="card-body"><div class="chart-box"><canvas id="chartTasks"></canvas></div></div></div>'
+        : '<div class="card-body"><div class="empty-state"><i class="fa-regular fa-calendar-check"></i><strong>该周暂无到期任务</strong><p>可在任务看板新建任务并设置截止日期</p></div></div></div>') +
       '</div>';
 
     html += '<div class="grid dash-bottom">' +
-      '<div class="card"><div class="card-head"><div><h3>最新打卡</h3><p>团队近期任务进展</p></div><button class="btn btn-light btn-sm" data-view="checkins">查看全部</button></div>' +
+      '<div class="card"><div class="card-head"><div><h3>最新打卡</h3><p>' + esc(s.weekLabel) + '任务进展</p></div><button class="btn btn-light btn-sm" data-view="checkins">查看全部</button></div>' +
       '<div class="card-body"><ul class="list">' + (latest.length ? latest.map(function (c) {
         var t = DB.find('tasks', c.taskId);
         return '<li class="list-row">' + avatar(c.employeeId) + '<div class="list-row-main">' +
@@ -338,7 +387,7 @@
           '<div class="list-row-sub">' + fmtDate(c.date) + ' · ' + esc(String(c.content || '').slice(0, 36)) + '</div></div>' +
           '<span class="badge ' + (c.status === 'done' ? 'green' : c.status === 'blocked' ? 'red' : 'blue') + '">' + esc(CHECKIN_STATUS[c.status] || '推进中') + '</span>' +
           '<span class="badge gray">' + esc(c.hours) + 'h</span></li>';
-      }).join('') : '<li class="muted small">暂无打卡，去任务看板打卡吧</li>') + '</ul></div></div>' +
+      }).join('') : '<li class="muted small">' + esc(s.weekLabel) + '暂无打卡记录</li>') + '</ul></div></div>' +
       '<div>' +
       '<div class="card" style="margin-bottom:18px"><div class="card-head"><div><h3>部门公告</h3><p>重要信息及时同步</p></div><button class="btn btn-light btn-sm" data-view="announcements">全部</button></div>' +
       '<div class="card-body"><ul class="list">' + (anns.length ? anns.map(function (a) {
@@ -371,11 +420,7 @@
     Chart.defaults.color = light ? '#475569' : '#8fa3c8';
     var gridColor = light ? 'rgba(15,23,42,.08)' : 'rgba(148,163,184,.12)';
     var weeks = recentWeeks(8).slice().reverse();
-    var checkins = DB.list('checkins');
-    function checkinsOfWeek(w) {
-      var r = DB.weekRange(w);
-      return checkins.filter(function (c) { return c.date >= r.start && c.date <= r.end; });
-    }
+    var selWeek = visWeek();
     var weekLabels = weeks.map(function (w) {
       var r = DB.weekRange(w);
       return r.start ? r.start.slice(5).replace('-', '/') + ' 周' : w.slice(5);
@@ -385,7 +430,7 @@
       data: {
         labels: weekLabels,
         datasets: [
-          { type: 'bar', label: '打卡次数', data: weeks.map(function (w) { return checkinsOfWeek(w).length; }), backgroundColor: '#7c7cff', borderRadius: 6, maxBarThickness: 24, yAxisID: 'y' },
+          { type: 'bar', label: '打卡次数', data: weeks.map(function (w) { return checkinsOfWeek(w).length; }), backgroundColor: weeks.map(function (w) { return w === selWeek ? '#a5b4fc' : '#7c7cff'; }), borderRadius: 6, maxBarThickness: 24, yAxisID: 'y' },
           { type: 'line', label: '投入工时', data: weeks.map(function (w) { return Math.round(checkinsOfWeek(w).reduce(function (a, c) { return a + Number(c.hours || 0); }, 0)); }), borderColor: '#22d3ee', backgroundColor: 'rgba(34,211,238,.15)', tension: .35, yAxisID: 'y1', pointRadius: 3 }
         ]
       },
@@ -411,7 +456,7 @@
       }
     });
 
-    var s = stats();
+    var s = stats(selWeek);
     var catMap = {};
     s.weekCheckins.forEach(function (c) { catMap[c.category || '其他'] = (catMap[c.category || '其他'] || 0) + (Number(c.hours) || 0); });
     var catKeys = Object.keys(catMap);
@@ -434,7 +479,7 @@
       options: { indexAxis: 'y', responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { x: { beginAtZero: true, grid: { color: 'rgba(148,163,184,.12)' } }, y: { grid: { display: false } } } }
     });
 
-    var tasks = DB.list('tasks');
+    var tasks = s.weekTasks;
     var statusCount = { todo: 0, doing: 0, done: 0 };
     tasks.forEach(function (t) { statusCount[t.status] = (statusCount[t.status] || 0) + 1; });
     createChart('chartTasks', {
@@ -447,12 +492,15 @@
   /* ---------- 员工档案 ---------- */
   function viewEmployees() {
     var emps = DB.list('employees');
-    var checkins = DB.list('checkins'), tasks = DB.list('tasks');
+    var tasks = DB.list('tasks');
+    var wkText = weekText(visWeek());
+    var weekCheckins = checkinsOfWeek(visWeek());
     var html = '<div class="page-head"><div><h2>员工档案</h2><p>共 ' + emps.length + ' 位成员，其中在岗 ' + activeEmps().length + ' 人</p></div>' +
       '<div class="head-actions">' + (isAdmin() ? '<button class="btn btn-primary" data-action="open-emp-form"><i class="fa-solid fa-user-plus"></i>新增员工</button>' : '<button class="btn btn-outline" data-action="admin-required"><i class="fa-solid fa-lock"></i>管理员可编辑</button>') + '</div></div>';
+    html += weekFilterBar('visWeek', '卡片统计与个人面板按所选周（' + esc(weekRangeText(visWeek())) + '）计算，默认当周');
     html += '<div class="emp-grid">' + emps.map(function (e) {
-      var rc = checkins.filter(function (c) { return c.employeeId === e.id; }).length;
-      var h = checkins.filter(function (c) { return c.employeeId === e.id; }).reduce(function (a, b) { return a + Number(b.hours || 0); }, 0);
+      var rc = weekCheckins.filter(function (c) { return c.employeeId === e.id; }).length;
+      var h = weekCheckins.filter(function (c) { return c.employeeId === e.id; }).reduce(function (a, b) { return a + Number(b.hours || 0); }, 0);
       var tc = tasks.filter(function (t) { return t.assigneeId === e.id && t.status !== 'done'; }).length;
       return '<div class="card emp-card">' +
         (isAdmin() ? '<div class="emp-card-actions"><button class="icon-btn" data-action="edit-emp" data-id="' + e.id + '" title="编辑员工信息"><i class="fa-solid fa-pen"></i></button>' +
@@ -460,8 +508,8 @@
         '<div class="emp-top">' + avatar(e.id, 'lg') + '<div><h4>' + esc(e.name) + ' <span class="badge ' + (e.status === 'active' ? 'green' : 'gray') + '">' + (e.status === 'active' ? '在岗' : '离职') + '</span></h4>' +
         '<p>' + esc(e.position) + ' · ' + esc(e.team) + '</p><p class="small muted">' + esc(e.code) + '</p></div></div>' +
         '<div style="margin-top:14px">' + (e.skills || []).map(function (sk) { return '<span class="tag">' + esc(sk) + '</span>'; }).join('') + '</div>' +
-        '<div class="emp-stats"><div class="emp-stat"><strong>' + rc + '</strong><small>打卡次数</small></div>' +
-        '<div class="emp-stat"><strong>' + Math.round(h) + 'h</strong><small>累计工时</small></div>' +
+        '<div class="emp-stats"><div class="emp-stat"><strong>' + rc + '</strong><small>' + esc(wkText) + '打卡</small></div>' +
+        '<div class="emp-stat"><strong>' + Math.round(h) + 'h</strong><small>' + esc(wkText) + '工时</small></div>' +
         '<div class="emp-stat"><strong>' + tc + '</strong><small>待办任务</small></div></div>' +
         '<div class="divider" style="margin:13px 0"></div>' +
         '<button class="btn btn-light btn-sm" data-action="open-employee-panel" data-id="' + e.id + '" style="width:100%;margin-bottom:10px"><i class="fa-solid fa-chart-pie"></i> 个人可视化面板</button>' +
@@ -474,8 +522,12 @@
   function viewEmployeePanel(empId) {
     var e = empById(empId);
     if (!e) return;
-    var tasks = DB.list('tasks').filter(function (t) { return t.assigneeId === empId; });
-    var checkins = DB.list('checkins').filter(function (c) { return c.employeeId === empId; })
+    state.panelEmp = empId;
+    var w = visWeek();
+    var wkText = weekText(w);
+    var allTasks = DB.list('tasks').filter(function (t) { return t.assigneeId === empId; });
+    var tasks = tasksOfWeek(w).filter(function (t) { return t.assigneeId === empId; });
+    var checkins = checkinsOfWeek(w).filter(function (c) { return c.employeeId === empId; })
       .sort(function (a, b) { return (b.date + (b.createdAt || '')).localeCompare(a.date + (a.createdAt || '')); });
     var totalHours = checkins.reduce(function (a, c) { return a + (Number(c.hours) || 0); }, 0);
     var statusCount = { todo: 0, doing: 0, done: 0 };
@@ -486,18 +538,23 @@
       '<div><div class="strong" style="font-size:15px">' + esc(e.name) + ' <span class="badge ' + (e.status === 'active' ? 'green' : 'gray') + '">' + (e.status === 'active' ? '在岗' : '离职') + '</span></div>' +
       '<div class="small muted">' + esc(e.code || '') + ' · ' + esc(e.team || '未分组') + '</div></div>' +
       '<div style="display:flex;gap:7px;flex-wrap:wrap;margin-left:auto">' +
-      '<span class="badge blue">任务 ' + tasks.length + '</span><span class="badge green">完成 ' + statusCount.done + '</span>' +
-      '<span class="badge amber">进行中 ' + statusCount.doing + '</span><span class="badge gray">工时 ' + Math.round(totalHours * 10) / 10 + 'h</span></div></div>';
+      '<span class="badge blue">' + esc(wkText) + '任务 ' + tasks.length + '</span><span class="badge green">完成 ' + statusCount.done + '</span>' +
+      '<span class="badge amber">进行中 ' + statusCount.doing + '</span><span class="badge gray">' + esc(wkText) + '工时 ' + Math.round(totalHours * 10) / 10 + 'h</span></div></div>';
+
+    html += '<div class="card" style="margin-bottom:16px"><div class="toolbar" style="align-items:center">' +
+      '<span class="small muted"><i class="fa-regular fa-calendar"></i> 统计周次</span>' +
+      '<select class="form-select" id="empWeek">' + weekOptionsHtml(w) + '</select>' +
+      '<span class="small muted">默认当周（' + esc(weekRangeText(w)) + '）· 该成员累计任务 ' + allTasks.length + ' 项</span></div></div>';
 
     html += '<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin-bottom:16px">' +
-      '<div class="card"><div class="card-head"><div><h3>近 8 周打卡趋势</h3><p>次数与投入工时</p></div></div><div class="card-body"><div class="chart-box" style="height:180px"><canvas id="empPanel_trend"></canvas></div></div></div>' +
-      '<div class="card"><div class="card-head"><div><h3>任务状态</h3><p>当前负责的任务</p></div></div><div class="card-body"><div class="chart-box" style="height:180px"><canvas id="empPanel_status"></canvas></div></div></div>' +
-      '<div class="card"><div class="card-head"><div><h3>工作类型</h3><p>按打卡工时统计</p></div></div><div class="card-body"><div class="chart-box" style="height:180px"><canvas id="empPanel_category"></canvas></div></div></div>' +
+      '<div class="card"><div class="card-head"><div><h3>近 8 周打卡趋势</h3><p>次数与投入工时 · 高亮为' + esc(wkText) + '</p></div></div><div class="card-body"><div class="chart-box" style="height:180px"><canvas id="empPanel_trend"></canvas></div></div></div>' +
+      '<div class="card"><div class="card-head"><div><h3>任务状态</h3><p>' + esc(wkText) + '到期任务</p></div></div><div class="card-body"><div class="chart-box" style="height:180px"><canvas id="empPanel_status"></canvas></div></div></div>' +
+      '<div class="card"><div class="card-head"><div><h3>工作类型</h3><p>' + esc(wkText) + '打卡工时</p></div></div><div class="card-body"><div class="chart-box" style="height:180px"><canvas id="empPanel_category"></canvas></div></div></div>' +
       '</div>';
 
-    html += '<h4 style="margin:0 0 8px;font-size:13px">负责的任务</h4><div class="table-wrap"><table class="data-table"><thead><tr><th>任务</th><th>项目 / 类型</th><th>状态</th><th>打卡</th><th>工时</th><th>截止</th></tr></thead><tbody>';
+    html += '<h4 style="margin:0 0 8px;font-size:13px">' + esc(wkText) + '负责的任务</h4><div class="table-wrap"><table class="data-table"><thead><tr><th>任务</th><th>项目 / 类型</th><th>状态</th><th>打卡</th><th>工时</th><th>截止</th></tr></thead><tbody>';
     if (!tasks.length) {
-      html += '<tr><td colspan="6"><div class="empty-state"><strong>暂无任务</strong></div></td></tr>';
+      html += '<tr><td colspan="6"><div class="empty-state"><strong>该周暂无到期任务</strong><p>可在任务看板查看该成员的全部任务</p></div></td></tr>';
     } else {
       tasks.slice().sort(function (a, b) { return String(a.status).localeCompare(String(b.status)) || String(a.dueDate || '').localeCompare(String(b.dueDate || '')); }).forEach(function (t) {
         var tc = checkins.filter(function (c) { return c.taskId === t.id; });
@@ -510,9 +567,9 @@
     }
     html += '</tbody></table></div>';
 
-    html += '<h4 style="margin:18px 0 8px;font-size:13px">最近打卡</h4><div class="list">';
+    html += '<h4 style="margin:18px 0 8px;font-size:13px">' + esc(wkText) + '打卡记录</h4><div class="list">';
     if (!checkins.length) {
-      html += '<div class="empty-state"><strong>暂无打卡记录</strong></div>';
+      html += '<div class="empty-state"><strong>该周暂无打卡记录</strong></div>';
     } else {
       checkins.slice(0, 20).forEach(function (c) {
         var t = DB.find('tasks', c.taskId);
@@ -535,6 +592,7 @@
     var light = getTheme() === 'light';
     Chart.defaults.color = light ? '#475569' : '#8fa3c8';
     var gridColor = light ? 'rgba(15,23,42,.08)' : 'rgba(148,163,184,.12)';
+    var selWeek = visWeek();
     var checkins = DB.list('checkins').filter(function (c) { return c.employeeId === empId; });
     var weeks = recentWeeks(8).slice().reverse();
     function rowsOf(w) {
@@ -546,13 +604,13 @@
       data: {
         labels: weeks.map(function (w) { var r = DB.weekRange(w); return r.start ? r.start.slice(5).replace('-', '/') + ' 周' : w.slice(5); }),
         datasets: [
-          { type: 'bar', label: '打卡', data: weeks.map(function (w) { return rowsOf(w).length; }), backgroundColor: '#7c7cff', borderRadius: 5, maxBarThickness: 18 },
+          { type: 'bar', label: '打卡', data: weeks.map(function (w) { return rowsOf(w).length; }), backgroundColor: weeks.map(function (w) { return w === selWeek ? '#a5b4fc' : '#7c7cff'; }), borderRadius: 5, maxBarThickness: 18 },
           { type: 'line', label: '工时', data: weeks.map(function (w) { return Math.round(rowsOf(w).reduce(function (a, c) { return a + (Number(c.hours) || 0); }, 0)); }), borderColor: '#22d3ee', tension: .35, pointRadius: 2 }
         ]
       },
       options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'top', labels: { boxWidth: 9, boxHeight: 9, usePointStyle: true, font: { size: 9 } } } }, scales: { y: { beginAtZero: true, ticks: { precision: 0 }, grid: { color: gridColor } }, x: { grid: { display: false } } } }
     });
-    var tasks = DB.list('tasks').filter(function (t) { return t.assigneeId === empId; });
+    var tasks = tasksOfWeek(selWeek).filter(function (t) { return t.assigneeId === empId; });
     var st = { todo: 0, doing: 0, done: 0 };
     tasks.forEach(function (t) { st[t.status] = (st[t.status] || 0) + 1; });
     createChart('empPanel_status', {
@@ -561,7 +619,8 @@
       options: { responsive: true, maintainAspectRatio: false, cutout: '64%', plugins: { legend: { position: 'right', labels: { boxWidth: 9, boxHeight: 9, usePointStyle: true, font: { size: 9 } } } } }
     });
     var catMap = {};
-    checkins.forEach(function (c) { var k = c.category || '其他'; catMap[k] = (catMap[k] || 0) + (Number(c.hours) || 0); });
+    checkinsOfWeek(selWeek).filter(function (c) { return c.employeeId === empId; })
+      .forEach(function (c) { var k = c.category || '其他'; catMap[k] = (catMap[k] || 0) + (Number(c.hours) || 0); });
     var catKeys = Object.keys(catMap);
     createChart('empPanel_category', {
       type: 'bar',
@@ -885,7 +944,7 @@
     toast('汇总 CSV 已下载');
   }
   function viewSummary() {
-    var week = state.sumWeek || DB.currentWeek();
+    var week = state.sumWeek || visWeek();
     var range = DB.weekRange(week);
     var emp = state.sumEmp || '';
     var rows = DB.list('checkins').filter(function (c) { return c.date >= range.start && c.date <= range.end && (!emp || c.employeeId === emp); });
@@ -903,17 +962,15 @@
     var days = [];
     for (var i = 0; i < 7; i++) { var d = new Date(range.start + 'T12:00:00'); d.setDate(d.getDate() + i); days.push(DB.localISO(d)); }
     var html = '<div class="page-head"><div><h2>工作汇总</h2><p>' + range.start + ' 至 ' + range.end + ' · 按每日任务打卡自动汇总，无需手动填写周报</p></div>' +
-      '<div class="head-actions"><button class="btn btn-outline" data-action="open-week-detail" data-week="' + esc(week) + '"><i class="fa-solid fa-chart-column"></i>本周任务明细</button>' +
+      '<div class="head-actions"><button class="btn btn-outline" data-action="open-week-detail" data-week="' + esc(week) + '"><i class="fa-solid fa-chart-column"></i>' + esc(weekText(week)) + '任务明细</button>' +
       '<button class="btn btn-outline" data-action="export-summary"><i class="fa-solid fa-file-csv"></i>导出 CSV</button>' +
       '<button class="btn btn-primary" data-action="open-checkin-form"><i class="fa-solid fa-circle-check"></i>任务打卡</button></div></div>';
-    var weekOpts = recentWeeks(12);
-    if (week && weekOpts.indexOf(week) < 0) weekOpts.unshift(week);
     var empOpts = activeEmps().slice();
     if (emp && !empOpts.some(function (e) { return e.id === emp; })) {
       var curEmp = empById(emp);
       if (curEmp) empOpts.unshift(curEmp);
     }
-    html += '<div class="card"><div class="toolbar"><select class="form-select" id="sumWeek">' + weekOpts.map(function (w) { var r = DB.weekRange(w); return '<option value="' + esc(w) + '"' + (w === week ? ' selected' : '') + '>' + esc(r.start + ' 至 ' + r.end + ' · ' + w) + '</option>'; }).join('') + '</select>' +
+    html += '<div class="card"><div class="toolbar"><select class="form-select" id="sumWeek">' + weekOptionsHtml(week, 12) + '</select>' +
       '<select class="form-select" id="sumEmp"><option value="">全部成员</option>' + empOpts.map(function (e) { return '<option value="' + esc(e.id) + '"' + (emp === e.id ? ' selected' : '') + '>' + esc(e.name) + (e.status !== 'active' ? '（已离职）' : '') + '</option>'; }).join('') + '</select></div>';
     html += '<div class="card-body"><div class="grid kpi-grid" style="margin-bottom:4px">' +
       kpiCard({ icon: 'fa-circle-check', bg: 'rgba(124,124,255,.16)', color: '#a5b4fc', trend: DB.weekLabel(week), value: rows.length, label: '打卡次数', foot: '本周累计任务进展' }) +
@@ -1293,7 +1350,7 @@
     }
     if (action === 'view-summary-detail') { viewSummaryDetail(id, state.sumWeek || DB.currentWeek()); return; }
     if (action === 'open-week-detail') { viewWeekDetail(el.dataset.week || state.sumWeek || DB.currentWeek()); return; }
-    if (action === 'week-goto-summary') { state.sumWeek = el.dataset.week || DB.currentWeek(); closeModal(); navigate('summary'); return; }
+    if (action === 'week-goto-summary') { state.sumWeek = el.dataset.week || DB.currentWeek(); state.visWeek = state.sumWeek; closeModal(); navigate('summary'); return; }
     if (action === 'open-employee-panel') { viewEmployeePanel(id); return; }
     if (action === 'panel-goto-summary') { state.sumEmp = el.dataset.id; closeModal(); navigate('summary'); return; }
     if (action === 'filter-task-emp') { state.taskEmp = el.dataset.id; closeModal(); navigate('tasks'); return; }
@@ -1622,7 +1679,15 @@
     if (id === 'ckTask') { state.ckTask = e.target.value; state.batchSel.checkins = []; render(); }
     if (id === 'ckStatus') { state.ckStatus = e.target.value; state.batchSel.checkins = []; render(); }
     if (id === 'taskEmp') { state.taskEmp = e.target.value; state.batchSel.tasks = []; render(); }
-    if (id === 'sumWeek') { state.sumWeek = e.target.value; render(); }
+    if (id === 'sumWeek') { state.sumWeek = e.target.value; state.visWeek = e.target.value; render(); }
+    if (id === 'visWeek') { state.visWeek = e.target.value; state.sumWeek = e.target.value; render(); }
+    if (id === 'empWeek') {
+      state.visWeek = e.target.value;
+      state.sumWeek = e.target.value;
+      render();
+      if (state.panelEmp) viewEmployeePanel(state.panelEmp);
+      return;
+    }
     if (id === 'sumEmp') { state.sumEmp = e.target.value; render(); }
     if (id === 'docCat') { state.docCat = e.target.value; state.batchSel.docs = []; render(); }
     if (id === 'importFile') {
