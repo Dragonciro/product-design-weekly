@@ -3,6 +3,60 @@
   'use strict';
 
   var KEY = 'product_design_workbench_v1';
+  var DEVICE_KEY = 'product_design_device_v1';
+  var lastStamp = 0;
+  var dirty = false;
+  var deviceId = loadDeviceId();
+
+  function loadDeviceId() {
+    try {
+      var id = localStorage.getItem(DEVICE_KEY);
+      if (id) return id;
+      id = 'dev_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7);
+      localStorage.setItem(DEVICE_KEY, id);
+      return id;
+    } catch (e) {
+      return 'dev_temp_' + Math.random().toString(36).slice(2, 8);
+    }
+  }
+  function nextStamp() {
+    var t = Date.now();
+    lastStamp = Math.max(t, lastStamp + 1);
+    return lastStamp;
+  }
+  function stamp(obj) {
+    if (obj && typeof obj === 'object') {
+      obj._ts = nextStamp();
+      obj._device = deviceId;
+    }
+    return obj;
+  }
+  function tsOf(x) {
+    if (!x || typeof x !== 'object') return 0;
+    var t = Number(x._ts);
+    if (t) return t;
+    var s = x.updatedAt || x.createdAt || '';
+    var p = s ? Date.parse(s) : 0;
+    return p || 0;
+  }
+  function deviceOf(x) { return x && typeof x === 'object' ? String(x._device || '') : ''; }
+  function wins(a, b) {
+    if (!a) return false;
+    if (!b) return true;
+    var ta = tsOf(a), tb = tsOf(b);
+    if (ta !== tb) return ta > tb;
+    var da = deviceOf(a), db = deviceOf(b);
+    if (da !== db) return da > db;
+    return JSON.stringify(a) >= JSON.stringify(b);
+  }
+  function clone(obj) { return JSON.parse(JSON.stringify(obj)); }
+  function stable(obj) {
+    if (Array.isArray(obj)) return '[' + obj.map(stable).join(',') + ']';
+    if (obj && typeof obj === 'object') {
+      return '{' + Object.keys(obj).sort().map(function (k) { return JSON.stringify(k) + ':' + stable(obj[k]); }).join(',') + '}';
+    }
+    return JSON.stringify(obj);
+  }
 
   function pad(n) { return String(n).padStart(2, '0'); }
   function localISO(d) { return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
@@ -251,6 +305,8 @@
     obj.settings.checkinsMigratedFromReports = true;
   }
   function normalize(obj) {
+    if (!obj.settings || typeof obj.settings !== 'object') obj.settings = {};
+    if (!obj.tombstones || typeof obj.tombstones !== 'object' || Array.isArray(obj.tombstones)) obj.tombstones = {};
     COLLECTIONS.forEach(function (k) { if (!Array.isArray(obj[k])) obj[k] = []; });
     migrateReportsToCheckins(obj);
     return obj;
@@ -271,20 +327,78 @@
 
   var state = load();
 
+  function observeRemote(x) {
+    var t = tsOf(x);
+    if (t > lastStamp) lastStamp = t;
+  }
+  function markDeleted(name, id) {
+    state.tombstones[name + ':' + id] = { id: id, collection: name, _ts: nextStamp(), _device: deviceId, _deleted: true };
+  }
+  function mergeCollection(local, remote, name) {
+    var map = {};
+    (local || []).forEach(function (x) { if (x && x.id) map[x.id] = clone(x); });
+    (remote || []).forEach(function (x) {
+      if (!x || !x.id) return;
+      var r = clone(x);
+      observeRemote(r);
+      var l = map[x.id];
+      var tomb = state.tombstones[name + ':' + x.id];
+      if (tomb && wins(tomb, r) && !wins(l, tomb)) { delete map[x.id]; return; }
+      if (!l || wins(r, l)) map[x.id] = r;
+    });
+    Object.keys(state.tombstones).forEach(function (key) {
+      var d = state.tombstones[key];
+      if (d.collection !== name) return;
+      if (map[d.id] && wins(d, map[d.id])) delete map[d.id];
+    });
+    return Object.keys(map).map(function (id) { return map[id]; });
+  }
+  function mergeTombstones(remote) {
+    Object.keys(remote || {}).forEach(function (key) {
+      var r = remote[key];
+      if (!r) return;
+      observeRemote(r);
+      var l = state.tombstones[key];
+      state.tombstones[key] = wins(r, l) ? clone(r) : l;
+    });
+  }
+
   var DB = {
     get state() { return state; },
-    save: function () {
+    save: function (opts) {
       try { localStorage.setItem(KEY, JSON.stringify(state)); }
       catch (e) { console.error('保存失败', e); throw e; }
-      if (global.CloudSync && global.CloudSync.isEnabled && global.CloudSync.isEnabled() &&
+      var silent = !!(opts && opts.silent);
+      if (!silent) dirty = true;
+      if (!silent && global.CloudSync && global.CloudSync.isEnabled && global.CloudSync.isEnabled() &&
           !global.CloudSync.isApplying() && !global.CloudSync.isPushing() && !global.CloudSync.isSuspended()) {
         global.CloudSync.schedulePush();
       }
+    },
+    markSynced: function () { dirty = false; },
+    isDirty: function () { return dirty; },
+    device: function () { return deviceId; },
+    deviceLabel: function (id) { return String(id || deviceId).replace(/^dev_/, '').slice(0, 6).toUpperCase(); },
+    devices: function () {
+      var map = {};
+      function add(x) {
+        var id = deviceOf(x);
+        if (!id) return;
+        var ts = tsOf(x);
+        if (!map[id] || ts > map[id].lastTs) {
+          map[id] = { id: id, label: DB.deviceLabel(id), lastTs: ts, lastAt: ts ? new Date(ts).toLocaleString('zh-CN') : '' };
+        }
+      }
+      COLLECTIONS.forEach(function (k) { (state[k] || []).forEach(add); });
+      Object.keys(state.tombstones || {}).forEach(function (k) { add(state.tombstones[k]); });
+      add(state.settings);
+      return Object.keys(map).map(function (k) { return map[k]; }).sort(function (a, b) { return b.lastTs - a.lastTs; });
     },
     list: function (name) { return state[name] || []; },
     find: function (name, id) { return (state[name] || []).find(function (x) { return x.id === id; }); },
     add: function (name, obj) {
       obj.id = obj.id || uid(name.slice(0, 3));
+      stamp(obj);
       state[name].unshift(obj);
       this.save();
       return obj;
@@ -293,19 +407,31 @@
       var item = this.find(name, id);
       if (!item) return null;
       Object.assign(item, patch);
+      stamp(item);
       this.save();
       return item;
     },
     remove: function (name, id) {
+      markDeleted(name, id);
       state[name] = (state[name] || []).filter(function (x) { return x.id !== id; });
       this.save();
     },
     removeMany: function (name, predicate) {
+      var removed = (state[name] || []).filter(predicate);
+      removed.forEach(function (x) { markDeleted(name, x.id); });
       state[name] = (state[name] || []).filter(function (x) { return !predicate(x); });
       this.save();
     },
+    clearCollection: function (name) {
+      (state[name] || []).forEach(function (x) { markDeleted(name, x.id); });
+      state[name] = [];
+      this.save();
+    },
     reset: function () {
-      state = seed();
+      state = normalize(seed());
+      COLLECTIONS.forEach(function (k) { state[k].forEach(stamp); });
+      state.tombstones = {};
+      stamp(state.settings);
       this.save();
       return state;
     },
@@ -314,9 +440,31 @@
       var obj = JSON.parse(text);
       if (!obj || !Array.isArray(obj.employees) || !obj.settings) throw new Error('数据格式不正确');
       state = normalize(obj);
+      COLLECTIONS.forEach(function (k) { state[k].forEach(stamp); });
+      stamp(state.settings);
       this.save();
       return state;
     },
+    mergeJSON: function (text) {
+      var remote = JSON.parse(text);
+      if (!remote || !Array.isArray(remote.employees) || !remote.settings) throw new Error('数据格式不正确');
+      remote = normalize(clone(remote));
+      var before = stable(state);
+      mergeTombstones(remote.tombstones || {});
+      COLLECTIONS.forEach(function (k) { state[k] = mergeCollection(state[k], remote[k], k); });
+      observeRemote(remote.settings);
+      state.settings = wins(remote.settings, state.settings) ? clone(remote.settings) : state.settings;
+      state.version = Math.max(Number(state.version) || 1, Number(remote.version) || 1);
+      var changed = stable(state) !== before;
+      try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {}
+      return { changed: changed };
+    },
+    isSameAs: function (obj) {
+      try { return stable(state) === stable(normalize(clone(obj))); }
+      catch (e) { return false; }
+    },
+    touchSettings: function () { stamp(state.settings); this.save(); },
+    observeTs: observeRemote,
     uid: uid,
     today: function () { return localISO(new Date()); },
     currentWeek: function () { return weekKeyOf(new Date()); },

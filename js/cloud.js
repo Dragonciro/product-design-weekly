@@ -1,4 +1,4 @@
-/* ============ 云端协同层：通过 Supabase REST API 共享同一份数据 ============ */
+/* ============ 云端协同层：合并式同步，避免多人同时编辑互相覆盖 ============ */
 (function (global) {
   'use strict';
 
@@ -6,9 +6,10 @@
   var configSource = localStorage.getItem(KEY) ? 'browser' : 'deployed';
   var cfg = load();
   var timer = null;
-  var pushing = false;
-  var applying = false;
+  var syncing = false;
+  var pending = false;
   var suspended = false;
+  var lastError = '';
 
   function deployed() {
     var b = global.CLOUD_CONFIG || {};
@@ -46,46 +47,101 @@
     return t.slice(0, 160) || ('请求失败 HTTP ' + res.status);
   }
   function ready() { return !!(cfg.enabled && cfg.url && cfg.key); }
+  function notify(status, changed) {
+    try {
+      if (global.dispatchEvent && global.CustomEvent) {
+        global.dispatchEvent(new global.CustomEvent('cloudsync', { detail: { status: status, changed: !!changed } }));
+      }
+    } catch (e) {}
+  }
 
-  async function pull() {
-    if (!ready()) return { ok: false, msg: '云端未启用' };
+  async function fetchRemote() {
     var res = await fetch(base() + '?id=eq.main&select=payload,updated_at&limit=1', { headers: head(), cache: 'no-store' });
     if (!res.ok) throw new Error(errText(res, await res.text()));
     var rows = await res.json();
-    if (rows && rows.length && rows[0].payload) {
-      var remoteMigrated = !!(rows[0].payload.settings && rows[0].payload.settings.checkinsMigratedFromReports);
-      applying = true;
-      try { global.DB.importJSON(JSON.stringify(rows[0].payload)); }
-      finally { applying = false; }
-      var localMigrated = !!(global.DB.state.settings && global.DB.state.settings.checkinsMigratedFromReports);
-      cfg.lastSync = rows[0].updated_at || new Date().toISOString();
-      save();
-      if (localMigrated && !remoteMigrated) schedulePush();
-      return { ok: true, remote: true, updatedAt: cfg.lastSync };
-    }
-    var created = await push(true);
-    return { ok: true, created: true, updatedAt: created.updatedAt };
+    return rows && rows.length ? rows[0] : null;
   }
 
-  async function push(force) {
-    if (!ready()) return { ok: false, msg: '云端未启用' };
-    if (pushing && !force) return { ok: false, msg: '正在同步中' };
-    pushing = true;
-    try {
-      var body = { id: 'main', payload: global.DB.state, updated_at: new Date().toISOString() };
-      var res = await fetch(base(), {
+  async function postState(expectedUpdatedAt) {
+    var body = { id: 'main', payload: global.DB.state, updated_at: new Date().toISOString() };
+    var res, text;
+    if (expectedUpdatedAt) {
+      res = await fetch(base() + '?id=eq.main&updated_at=eq.' + encodeURIComponent(expectedUpdatedAt), {
+        method: 'PATCH',
+        headers: head({ Prefer: 'return=representation' }),
+        body: JSON.stringify(body)
+      });
+      if (!res.ok) throw new Error(errText(res, await res.text()));
+      text = await res.text();
+      if (text) {
+        var affected = null;
+        try { affected = JSON.parse(text); } catch (e) {}
+        if (Array.isArray(affected) && affected.length === 0) return { conflict: true };
+      }
+    } else {
+      res = await fetch(base(), {
         method: 'POST',
         headers: head({ Prefer: 'resolution=merge-duplicates' }),
         body: JSON.stringify(body)
       });
       if (!res.ok) throw new Error(errText(res, await res.text()));
-      cfg.lastSync = body.updated_at;
-      save();
-      return { ok: true, updatedAt: cfg.lastSync };
+    }
+    cfg.lastSync = body.updated_at;
+    save();
+    if (global.DB && global.DB.markSynced) global.DB.markSynced();
+    lastError = '';
+    return { ok: true, updatedAt: cfg.lastSync };
+  }
+
+  async function syncOnce(force) {
+    if (!ready()) return { ok: false, msg: '云端未启用' };
+    if (syncing) { pending = true; return { ok: false, msg: '正在同步中' }; }
+    syncing = true;
+    notify('syncing', false);
+    var changed = false;
+    try {
+      for (var attempt = 0; attempt < 4; attempt++) {
+        var remote = await fetchRemote();
+        if (!remote || !remote.payload) {
+          var created = await postState(null);
+          return { ok: true, created: true, updatedAt: created.updatedAt };
+        }
+
+        var mergeResult = global.DB.mergeJSON(JSON.stringify(remote.payload));
+        changed = changed || !!mergeResult.changed;
+        var dirty = !!(global.DB.isDirty && global.DB.isDirty());
+        var differs = !(global.DB.isSameAs && global.DB.isSameAs(remote.payload));
+        var needsPush = !!force || dirty || differs;
+        var updatedAt = remote.updated_at || new Date().toISOString();
+
+        if (!needsPush) {
+          cfg.lastSync = updatedAt;
+          save();
+          lastError = '';
+          return { ok: true, remote: true, changed: changed, pushed: false, updatedAt: updatedAt };
+        }
+
+        var pushed = await postState(remote.updated_at);
+        if (pushed.conflict) continue;
+        lastError = '';
+        return { ok: true, remote: true, changed: changed, pushed: true, updatedAt: pushed.updatedAt, attempts: attempt + 1 };
+      }
+      throw new Error('同步冲突，已重试 4 次，请稍后再试');
+    } catch (e) {
+      lastError = e && e.message ? e.message : String(e);
+      return { ok: false, msg: lastError };
     } finally {
-      pushing = false;
+      syncing = false;
+      notify('idle', changed);
+      if (pending) {
+        pending = false;
+        if (global.DB && global.DB.isDirty && global.DB.isDirty()) schedulePush();
+      }
     }
   }
+
+  async function pull() { return syncOnce(false); }
+  async function push(force) { return syncOnce(!!force); }
 
   async function test() {
     if (!cfg.url || !cfg.key) return { ok: false, msg: '请先填写 Project URL 和 anon key' };
@@ -96,35 +152,57 @@
   }
 
   function schedulePush() {
-    if (!ready() || pushing || applying || suspended) return;
+    if (!ready() || suspended) return;
+    pending = true;
     clearTimeout(timer);
     timer = setTimeout(function () {
-      push().catch(function (e) { if (global.console) console.warn('云端同步失败：', e); });
-    }, 900);
+      timer = null;
+      syncOnce(false).catch(function (e) { if (global.console) console.warn('云端同步失败：', e); });
+    }, 700);
   }
 
   function configure(patch) { Object.keys(patch).forEach(function (k) { cfg[k] = patch[k]; }); configSource = 'browser'; save(); }
   function info() {
     return {
       enabled: cfg.enabled, url: cfg.url, key: cfg.key,
-      table: cfg.table, lastSync: cfg.lastSync,
-      hasKey: !!cfg.key
+      table: cfg.table, lastSync: cfg.lastSync, hasKey: !!cfg.key,
+      lastError: lastError
     };
   }
+  function status() {
+    if (!ready()) return 'offline';
+    if (syncing) return 'syncing';
+    if (pending || (global.DB && global.DB.isDirty && global.DB.isDirty())) return 'pending';
+    if (lastError) return 'error';
+    return 'idle';
+  }
+
+  var pollTimer = setInterval(function () {
+    if (!ready() || suspended) return;
+    if (global.document && global.document.hidden) return;
+    syncOnce(false).catch(function () {});
+  }, 5000);
 
   global.CloudSync = {
     isEnabled: function () { return cfg.enabled; },
-    isPushing: function () { return pushing; },
-    isApplying: function () { return applying; },
+    isPushing: function () { return syncing; },
+    isApplying: function () { return false; },
     isSuspended: function () { return suspended; },
     suspend: function () { clearTimeout(timer); suspended = true; },
-    resume: function () { suspended = false; },
+    resume: function () { suspended = false; schedulePush(); },
     source: function () { return configSource; },
-    resetToDeployed: function () { localStorage.removeItem(KEY); configSource = 'deployed'; cfg = load(); },
+    resetToDeployed: function () {
+      clearTimeout(timer);
+      localStorage.removeItem(KEY);
+      configSource = 'deployed';
+      cfg = load();
+      schedulePush();
+    },
     info: info,
+    status: status,
     configure: configure,
-    enable: function () { cfg.enabled = true; save(); },
-    disable: function () { cfg.enabled = false; save(); },
+    enable: function () { cfg.enabled = true; save(); schedulePush(); },
+    disable: function () { cfg.enabled = false; save(); clearTimeout(timer); },
     pull: pull,
     push: push,
     test: test,

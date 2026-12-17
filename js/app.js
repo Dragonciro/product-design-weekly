@@ -61,6 +61,12 @@
     var d = new Date();
     return DB.today() + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
   }
+  function editTip(rec) {
+    if (!rec) return '';
+    var dev = rec._device ? DB.deviceLabel(rec._device) : '旧数据';
+    var ts = rec._ts ? new Date(rec._ts).toLocaleString('zh-CN') : (rec.updatedAt || rec.createdAt || '');
+    return '最后编辑：' + dev + (ts ? ' · ' + ts : '');
+  }
   function toast(msg, type) {
     var root = $('#toastRoot');
     var el = document.createElement('div');
@@ -171,6 +177,17 @@
     if (location.hash !== '#' + view) { location.hash = view; return; }
     render();
   }
+  function updateCloudChip() {
+    var el = $('#cloudChip'), txt = $('#cloudChipText');
+    if (!el || !txt) return;
+    var on = !!(window.CloudSync && CloudSync.isEnabled());
+    el.classList.toggle('online', on);
+    if (!on) { txt.textContent = '本地模式'; el.title = ''; return; }
+    var st = CloudSync.status ? CloudSync.status() : 'idle';
+    txt.textContent = st === 'syncing' ? '同步中…' : st === 'pending' ? '待同步' : st === 'error' ? '同步异常' : '云端协同';
+    var ci = CloudSync.info();
+    el.title = '当前设备：' + DB.deviceLabel() + '（' + DB.device() + '）' + (ci.lastSync ? '\n上次同步：' + ci.lastSync : '');
+  }
   function render() {
     var hash = (location.hash || '').replace('#', '');
     if (hash === 'reports') hash = 'summary';
@@ -186,9 +203,7 @@
     $('#sideMode').textContent = isAdmin() ? '管理员模式' : '访客模式';
     $('#sideModeDesc').textContent = isAdmin() ? '可维护员工、选项与数据' : '任务打卡全员可用';
     $('#todayText').textContent = DB.today().replace(/-/g, '/');
-    var cloudOn = !!(window.CloudSync && CloudSync.isEnabled());
-    $('#cloudChip').classList.toggle('online', cloudOn);
-    $('#cloudChipText').textContent = cloudOn ? '云端协同' : '本地模式';
+    updateCloudChip();
     Object.keys(charts).forEach(function (id) { try { charts[id].destroy(); } catch (e) {} delete charts[id]; });
     var fn = {
       dashboard: viewDashboard, employees: viewEmployees, summary: viewSummary,
@@ -585,7 +600,7 @@
       html += '<tr><td>' + batchBox('checkins', c.id) + '</td><td class="nowrap">' + fmtDate(c.date) + '</td>' +
         '<td><div class="cell-person">' + avatar(c.employeeId, 'sm') + '<div><strong>' + esc(empName(c.employeeId)) + '</strong></div></div></td>' +
         '<td><strong class="small">' + esc(t ? t.title : '任务已删除') + '</strong></td>' +
-        '<td style="max-width:360px">' + esc(c.content) + '</td>' +
+        '<td style="max-width:360px" title="' + esc(editTip(c)) + '">' + esc(c.content) + '</td>' +
         '<td><span class="badge ' + (c.status === 'done' ? 'green' : c.status === 'blocked' ? 'red' : 'blue') + '">' + esc(CHECKIN_STATUS[c.status] || '推进中') + '</span></td>' +
         '<td class="nowrap">' + esc(c.hours) + ' h</td>' +
         '<td><div class="row-actions"><button class="icon-btn" data-action="edit-checkin" data-id="' + c.id + '" title="编辑"><i class="fa-solid fa-pen"></i></button><button class="icon-btn danger" data-action="delete-checkin" data-id="' + c.id + '" title="删除"><i class="fa-solid fa-trash"></i></button></div></td>' + '</tr>';
@@ -682,7 +697,7 @@
         var overdue = t.status !== 'done' && t.dueDate && t.dueDate < DB.today();
         var tc = checkins.filter(function (c) { return c.taskId === t.id; });
         var th = tc.reduce(function (a, c) { return a + Number(c.hours || 0); }, 0);
-        html += '<div class="kanban-card"><div style="display:flex;gap:8px;align-items:flex-start"><label style="margin-top:3px">' + batchBox('tasks', t.id) + '</label><h4 style="flex:1">' + esc(t.title) + '</h4></div>' +
+        html += '<div class="kanban-card"><div style="display:flex;gap:8px;align-items:flex-start"><label style="margin-top:3px">' + batchBox('tasks', t.id) + '</label><h4 style="flex:1" title="' + esc(editTip(t)) + '">' + esc(t.title) + '</h4></div>' +
           (t.description ? '<p>' + esc(t.description) + '</p>' : '') +
           '<div class="kanban-meta"><span class="badge ' + (PRIO[t.priority] === '高' ? 'red' : PRIO[t.priority] === '中' ? 'amber' : 'green') + '"><i class="prio-dot" style="background:' + PRIO_COLOR[t.priority] + '"></i>' + PRIO[t.priority] + '优先级</span>' +
           '<span class="badge gray">' + esc(t.urgency || '中') + '急 / ' + esc(t.importance || '中') + '重</span></div>' +
@@ -878,13 +893,13 @@
     document.body.removeChild(a);
     setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
     DB.state.settings.lastBackupAt = nowStamp();
-    DB.save();
+    DB.touchSettings();
   }
   // 只清空业务数据，员工档案与系统设置永久保留；mode=cloud 时同步清空云端
   function clearBusiness(mode) {
     var on = !!(window.CloudSync && CloudSync.isEnabled());
     if (on) CloudSync.suspend();
-    BIZ_KEYS.forEach(function (k) { DB.state[k] = []; });
+    BIZ_KEYS.forEach(function (k) { DB.clearCollection(k); });
     Object.keys(state.batchSel).forEach(function (k) { state.batchSel[k] = []; });
     DB.save();
     if (!on) return Promise.resolve();
@@ -935,7 +950,12 @@
       '<button class="btn btn-outline" type="button" data-action="cloud-push"><i class="fa-solid fa-arrow-up"></i>上传当前数据</button>' +
       '<button class="btn btn-outline" type="button" data-action="cloud-pull"><i class="fa-solid fa-arrow-down"></i>从云端刷新</button>' +
       '<button class="btn btn-light" type="button" data-action="cloud-reset-config"><i class="fa-solid fa-rotate-left"></i>恢复部署配置</button>' +
-      '</div><p class="form-hint">上次同步：' + esc(cloud.lastSync || '尚未同步') + '。部署时在 `js/cloud-config.js` 填好 URL 和 key 后，成员打开网址会自动联网，无需任何设置。修改后约 1 秒自动上传。anon key 为公开键，适合内部可信团队。</p></form></div></div>';
+      '</div><p class="form-hint">上次同步：' + esc(cloud.lastSync || '尚未同步') + '。部署时在 `js/cloud-config.js` 填好 URL 和 key 后，成员打开网址会自动联网，无需任何设置。修改后采用按记录合并，约 5 秒自动同步一次。anon key 为公开键，适合内部可信团队。</p></form></div></div>';
+
+    var devs = DB.devices();
+    html += '<div class="card" style="margin-top:18px"><div class="card-head"><div><h3>协同设备</h3><p>当前浏览器标识与最近编辑设备</p></div><span class="badge gray">' + esc(DB.deviceLabel()) + '</span></div><div class="card-body">' +
+      '<p class="form-hint">当前设备 ID：' + esc(DB.device()) + '。每条任务与打卡会记录最后编辑设备和时间；多人同时修改同一条时，以最新记录为准，不同记录会全部保留。</p>' +
+      '<ul class="list">' + (devs.length ? devs.map(function (d) { return '<li class="list-row"><i class="fa-solid fa-laptop" style="width:20px;color:#8b8bff"></i><div class="list-row-main"><div class="list-row-title">设备 ' + esc(d.label) + '</div><div class="list-row-sub">' + esc(d.id) + '</div></div><span class="small muted">' + esc(d.lastAt || '旧数据') + '</span></li>'; }).join('') : '<li class="list-row"><span class="muted">暂无设备记录</span></li>') + '</ul></div></div>';
 
     var bytes = storageBytes();
     var lastBackup = s.lastBackupAt || '尚未备份';
@@ -1215,7 +1235,7 @@
       DB.state.settings.projects = parseOptionLines(d.projects, PROJECTS);
       DB.state.settings.taskTypes = parseOptionLines(d.taskTypes, CATEGORIES);
       DB.state.settings.updatedAt = DB.today();
-      DB.save(); toast('设置已保存，任务选项已更新'); render(); return;
+      DB.touchSettings(); toast('设置已保存，任务选项已更新'); render(); return;
     }
     if (name === 'cloudForm') {
       if (!requireAdmin() || !window.CloudSync) return;
@@ -1300,12 +1320,17 @@
   window.addEventListener('focus', function () {
     if (!window.CloudSync || !CloudSync.isEnabled() || CloudSync.isPushing()) return;
     var now = Date.now();
-    if (now - lastFocusPull < 15000) return;
+    if (now - lastFocusPull < 8000) return;
     lastFocusPull = now;
     CloudSync.pull().then(function (r) {
-      if (r.remote) { render(); toast('已同步其他成员的最新修改', 'info'); }
+      if (r.changed) { render(); toast('已同步其他成员的最新修改', 'info'); }
     }).catch(function () {});
   });
+  window.addEventListener('cloudsync', function (e) {
+    updateCloudChip();
+    if (e.detail && e.detail.changed && !state.modal) render();
+  });
+  setInterval(updateCloudChip, 2000);
 
   function boot() {
     if (!location.hash) location.replace('#dashboard');
