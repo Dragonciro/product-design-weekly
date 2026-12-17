@@ -110,6 +110,8 @@
           plan: planTexts[(i + w) % planTexts.length],
           issues: issueTexts[(i + w) % issueTexts.length],
           support: '',
+          urgency: ['高', '中', '低'][(i + w) % 3],
+          importance: ['高', '中', '低'][(i + w + 1) % 3],
           hours: 18 + ((i * 3 + w * 2) % 16),
           status: (w === 0 && i === count - 1) ? 'draft' : 'submitted',
           createdAt: localISO(dayOffset(-w * 7 + i % 5)) + ' 18:30'
@@ -137,27 +139,49 @@
     }
 
     var taskDefs = [
-      ['会员中心视觉稿终审', '输出最终视觉稿并同步研发', 2, 'high', 'doing', 3],
-      ['设计系统 Token 文档更新', '补齐颜色、间距、字号说明', 1, 'medium', 'doing', 5],
-      ['新用户引导流程走查', '完成 8 个关键路径走查', 3, 'medium', 'todo', 7],
-      ['Q4 竞品分析报告', '覆盖 5 个核心竞品', 5, 'low', 'todo', 10],
-      ['官网首页动效验收', '确认加载动效与性能', 6, 'medium', 'todo', 4],
-      ['可用性测试招募', '招募 8 名目标用户', 5, 'high', 'done', -2],
-      ['运营活动 banner 交付', '双十一专题 3 套尺寸', 6, 'high', 'done', -4],
-      ['组件库暗色模式适配', '核心 20 个组件适配', 2, 'medium', 'todo', 9],
-      ['埋点方案评审', '与数据团队确认指标口径', 4, 'low', 'done', -1],
-      ['客户反馈分类整理', '归类近一个月反馈', 7, 'medium', 'doing', 2],
-      ['设计规范培训材料', '制作内部分享 PPT', 1, 'low', 'todo', 12],
-      ['移动端基础体验优化', '优化表单与加载体验', 7, 'high', 'done', -6]
+      ['会员中心视觉稿终审', '输出最终视觉稿并同步研发', 2, 'high', 'doing', 3, '高', '高', '会员中心改版', '视觉设计'],
+      ['设计系统 Token 文档更新', '补齐颜色、间距、字号说明', 1, 'medium', 'doing', 5, '中', '高', '设计系统 2.0', '产品设计'],
+      ['新用户引导流程走查', '完成 8 个关键路径走查', 3, 'medium', 'todo', 7, '中', '中', '移动端体验优化', '交互设计'],
+      ['Q4 竞品分析报告', '覆盖 5 个核心竞品', 5, 'low', 'todo', 10, '低', '中', '品牌升级', '用户研究'],
+      ['官网首页动效验收', '确认加载动效与性能', 6, 'medium', 'todo', 4, '中', '低', '官网专题', '研发协作'],
+      ['可用性测试招募', '招募 8 名目标用户', 5, 'high', 'done', -2, '高', '中', '移动端体验优化', '用户研究'],
+      ['运营活动 banner 交付', '双十一专题 3 套尺寸', 6, 'high', 'done', -4, '高', '中', '官网专题', '视觉设计'],
+      ['组件库暗色模式适配', '核心 20 个组件适配', 2, 'medium', 'todo', 9, '中', '高', '设计系统 2.0', '产品设计'],
+      ['埋点方案评审', '与数据团队确认指标口径', 4, 'low', 'done', -1, '低', '中', '数据看板', '研发协作'],
+      ['客户反馈分类整理', '归类近一个月反馈', 7, 'medium', 'doing', 2, '中', '中', '会员中心改版', '会议协作'],
+      ['设计规范培训材料', '制作内部分享 PPT', 1, 'low', 'todo', 12, '低', '低', '数据看板', '会议协作'],
+      ['移动端基础体验优化', '优化表单与加载体验', 7, 'high', 'done', -6, '高', '高', '移动端体验优化', '产品设计']
     ];
     var statuses = { todo: '待办', doing: '进行中', done: '已完成' };
     var tasks = taskDefs.map(function (t, idx) {
       return {
         id: uid('task'), title: t[0], description: t[1], assigneeId: employees[t[2]].id,
         priority: t[3], status: t[4], dueDate: localISO(dayOffset(t[5])),
+        urgency: t[6], importance: t[7], project: t[8], category: t[9],
         createdAt: localISO(dayOffset(-10 + idx)), statusText: statuses[t[4]]
       };
     });
+
+    // 每日任务打卡：自动按周汇总为工作数据
+    var checkins = [];
+    for (var cd = 13; cd >= 0; cd--) {
+      var perDay = cd % 3 === 0 ? 3 : 2;
+      for (var ci = 0; ci < perDay; ci++) {
+        var tk = tasks[(cd * 2 + ci) % tasks.length];
+        checkins.push({
+          id: uid('ck'),
+          employeeId: tk.assigneeId,
+          taskId: tk.id,
+          date: localISO(dayOffset(-cd)),
+          hours: 1 + ((cd + ci) % 4) * 0.5,
+          status: (cd + ci) % 7 === 0 ? 'done' : ((cd + ci) % 5 === 0 ? 'blocked' : 'progress'),
+          content: doneTexts[(cd + ci) % doneTexts.length],
+          project: tk.project,
+          category: tk.category,
+          createdAt: localISO(dayOffset(-cd)) + ' ' + (17 + ci) + ':20'
+        });
+      }
+    }
 
     var announcements = [
       { id: uid('ann'), title: '本周设计评审安排', content: '本周四下午 15:00 在 3 号会议室进行会员中心改版设计评审，请相关同学提前准备好演示材料。', author: '张思远', createdAt: localISO(dayOffset(-1)) + ' 09:20', pinned: true },
@@ -187,6 +211,7 @@
       employees: employees,
       reports: reports,
       logs: logs,
+      checkins: checkins,
       tasks: tasks,
       announcements: announcements,
       events: events,
@@ -194,15 +219,21 @@
     };
   }
 
+  var COLLECTIONS = ['employees', 'reports', 'logs', 'checkins', 'tasks', 'announcements', 'events', 'docs'];
+  function normalize(obj) {
+    COLLECTIONS.forEach(function (k) { if (!Array.isArray(obj[k])) obj[k] = []; });
+    return obj;
+  }
+
   function load() {
     try {
       var raw = localStorage.getItem(KEY);
       if (raw) {
         var parsed = JSON.parse(raw);
-        if (parsed && parsed.employees && parsed.settings) return parsed;
+        if (parsed && parsed.employees && parsed.settings) return normalize(parsed);
       }
     } catch (e) { console.warn('读取本地数据失败，将使用演示数据', e); }
-    var fresh = seed();
+    var fresh = normalize(seed());
     try { localStorage.setItem(KEY, JSON.stringify(fresh)); } catch (e) {}
     return fresh;
   }
@@ -251,7 +282,7 @@
     importJSON: function (text) {
       var obj = JSON.parse(text);
       if (!obj || !Array.isArray(obj.employees) || !obj.settings) throw new Error('数据格式不正确');
-      state = obj;
+      state = normalize(obj);
       this.save();
       return state;
     },

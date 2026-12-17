@@ -26,14 +26,14 @@
         <div class="nav-group">
           <div class="nav-label">工作台</div>
           <a class="nav-item active" href="#dashboard" data-view="dashboard"><i class="fa-solid fa-gauge-high"></i><span>数据看板</span></a>
-          <a class="nav-item" href="#logs" data-view="logs"><i class="fa-solid fa-clock-rotate-left"></i><span>工作记录</span></a>
+          <a class="nav-item" href="#checkins" data-view="checkins"><i class="fa-solid fa-circle-check"></i><span>任务打卡</span></a>
           <a class="nav-item" href="#tasks" data-view="tasks"><i class="fa-solid fa-list-check"></i><span>任务看板</span></a>
           <a class="nav-item" href="#calendar" data-view="calendar"><i class="fa-solid fa-calendar-days"></i><span>日程日历</span></a>
         </div>
         <div class="nav-group">
-          <div class="nav-label">人员与周报</div>
+          <div class="nav-label">人员与汇总</div>
           <a class="nav-item" href="#employees" data-view="employees"><i class="fa-solid fa-users"></i><span>员工档案</span></a>
-          <a class="nav-item" href="#reports" data-view="reports"><i class="fa-solid fa-file-lines"></i><span>周报管理</span></a>
+          <a class="nav-item" href="#summary" data-view="summary"><i class="fa-solid fa-chart-simple"></i><span>工作汇总</span></a>
         </div>
         <div class="nav-group">
           <div class="nav-label">协作空间</div>
@@ -65,7 +65,7 @@
         <div class="topbar-right">
           <div class="cloud-chip" id="cloudChip"><i class="fa-solid fa-cloud"></i><span id="cloudChipText">本地模式</span></div>
           <div class="today-chip"><i class="fa-regular fa-calendar"></i><span id="todayText"></span></div>
-          <button class="btn btn-primary btn-sm" data-action="open-report-form"><i class="fa-solid fa-plus"></i>写周报</button>
+          <button class="btn btn-primary btn-sm" data-action="open-checkin-form"><i class="fa-solid fa-circle-check"></i>任务打卡</button>
           <button class="admin-btn" id="adminBtn" data-action="admin-toggle"><i class="fa-solid fa-user-shield"></i><span id="adminBtnText">管理员登录</span></button>
         </div>
       </header>

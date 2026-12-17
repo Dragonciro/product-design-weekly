@@ -347,6 +347,16 @@ table.data-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
   display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
   padding: 15px 18px; border-bottom: 1px solid var(--border);
 }
+.batch-bar {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 10px 18px; background: rgba(124,124,255,.10);
+  border-bottom: 1px solid rgba(124,124,255,.2);
+  font-size: 12px; color: #c7d2fe;
+}
+.batch-bar > span { display: flex; align-items: center; gap: 6px; margin-right: auto; }
+.batch-check, .batch-all { width: 15px; height: 15px; accent-color: #7c7cff; cursor: pointer; vertical-align: middle; }
+.mini-bars { display: inline-flex; align-items: flex-end; gap: 3px; height: 26px; }
+.mini-bar { display: inline-block; width: 6px; border-radius: 3px 3px 0 0; background: linear-gradient(180deg, #22d3ee, #7c7cff); opacity: .85; }
 .search-box { position: relative; flex: 1; min-width: 200px; max-width: 320px; }
 .search-box i { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); color: var(--muted-2); font-size: 12px; }
 .search-box input {

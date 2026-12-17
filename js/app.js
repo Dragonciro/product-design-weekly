@@ -4,17 +4,20 @@
 
   var VIEW_META = {
     dashboard: ['数据看板', '部门工作全景概览'],
-    logs: ['工作记录', '每日工作内容与工时沉淀'],
+    checkins: ['任务打卡', '每日任务进度与工时记录'],
+    summary: ['工作汇总', '按周自动汇总的团队工作数据'],
     tasks: ['任务看板', '团队任务协作与进度跟踪'],
     calendar: ['日程日历', '会议、截止日与团队安排'],
     employees: ['员工档案', '部门成员信息维护'],
-    reports: ['周报管理', '周报填写、查阅与汇总'],
     announcements: ['公告通知', '部门信息发布与同步'],
     docs: ['资料库', '规范、文档与资料归档'],
     settings: ['数据与设置', '备份导入、管理员设置']
   };
 
-  var state = { view: 'dashboard', modal: null, confirmCb: null, calMonth: null };
+  var state = { view: 'dashboard', modal: null, confirmCb: null, calMonth: null, batchSel: {} };
+  var PRIO_LEVELS = ['高', '中', '低'];
+  var CHECKIN_STATUS = { progress: '推进中', done: '已完成', blocked: '受阻' };
+  var BIZ_KEYS = ['reports', 'logs', 'checkins', 'tasks', 'announcements', 'events', 'docs'];
   var charts = {};
   var $ = function (sel) { return document.querySelector(sel); };
   var esc = function (s) {
@@ -33,6 +36,27 @@
     return '<span class="avatar ' + (size || '') + '" style="background:' + esc(color) + '">' + esc(name.slice(-2)) + '</span>';
   }
   function fmtDate(s) { return s ? String(s).slice(0, 10).replace(/-/g, '/') : '—'; }
+  function prioBadge(level) {
+    var cls = level === '高' ? 'red' : level === '中' ? 'amber' : 'green';
+    return '<span class="badge ' + cls + '">' + esc(level || '中') + '</span>';
+  }
+  function batchBox(type, id) {
+    var sel = state.batchSel[type] || [];
+    return '<input type="checkbox" class="batch-check" data-batch="' + type + '" data-id="' + id + '"' +
+      (sel.indexOf(id) >= 0 ? ' checked' : '') + '>';
+  }
+  function batchAllBox(type, ids) {
+    var sel = state.batchSel[type] || [];
+    var all = ids.length > 0 && ids.every(function (id) { return sel.indexOf(id) >= 0; });
+    return '<input type="checkbox" class="batch-all" data-batch-all="' + type + '"' + (all ? ' checked' : '') + '>';
+  }
+  function batchBar(type) {
+    var n = (state.batchSel[type] || []).length;
+    if (!n) return '';
+    return '<div class="batch-bar"><span><i class="fa-solid fa-circle-check"></i> 已选择 ' + n + ' 项</span>' +
+      '<button class="btn btn-danger btn-sm" data-action="batch-delete" data-type="' + type + '"><i class="fa-solid fa-trash"></i>批量删除</button>' +
+      '<button class="btn btn-outline btn-sm" data-action="batch-clear" data-type="' + type + '">取消选择</button></div>';
+  }
   function nowStamp() {
     var d = new Date();
     return DB.today() + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
@@ -135,6 +159,8 @@
   }
   function render() {
     var hash = (location.hash || '').replace('#', '');
+    if (hash === 'reports') hash = 'summary';
+    if (hash === 'logs') hash = 'checkins';
     state.view = VIEW_META[hash] ? hash : 'dashboard';
     $('#pageTitle').textContent = VIEW_META[state.view][0];
     $('#pageSubtitle').textContent = VIEW_META[state.view][1];
@@ -151,8 +177,8 @@
     $('#cloudChipText').textContent = cloudOn ? '云端协同' : '本地模式';
     Object.keys(charts).forEach(function (id) { try { charts[id].destroy(); } catch (e) {} delete charts[id]; });
     var fn = {
-      dashboard: viewDashboard, employees: viewEmployees, reports: viewReports,
-      logs: viewLogs, tasks: viewTasks, calendar: viewCalendar,
+      dashboard: viewDashboard, employees: viewEmployees, summary: viewSummary,
+      checkins: viewCheckins, tasks: viewTasks, calendar: viewCalendar,
       announcements: viewAnnouncements, docs: viewDocs, settings: viewSettings
     }[state.view];
     $('#view').innerHTML = fn();
@@ -162,22 +188,25 @@
 
   /* ---------- 首页 BI 看板 ---------- */
   function stats() {
-    var curWeek = DB.currentWeek();
-    var prevWeek = DB.weekKeyOf(DB.dayOffset(-7));
     var monday = DB.localISO(DB.mondayOf(new Date()));
-    var reports = DB.list('reports');
-    var logs = DB.list('logs');
-    var activeCount = activeEmps().length;
-    var curReports = reports.filter(function (r) { return r.week === curWeek && r.status === 'submitted'; }).length;
-    var prevReports = reports.filter(function (r) { return r.week === prevWeek && r.status === 'submitted'; }).length;
-    var weekLogs = logs.filter(function (l) { return l.date >= monday; });
-    var hours = weekLogs.reduce(function (s, l) { return s + (Number(l.hours) || 0); }, 0);
+    var lastMonday = DB.localISO(DB.dayOffset(-7 - ((new Date().getDay() || 7) - 1)));
+    var checkins = DB.list('checkins');
+    var today = DB.today();
+    var weekCheckins = checkins.filter(function (c) { return c.date >= monday && c.date <= today; });
+    var prevCheckins = checkins.filter(function (c) { return c.date >= lastMonday && c.date < monday; });
+    var hours = weekCheckins.reduce(function (sum, c) { return sum + (Number(c.hours) || 0); }, 0);
+    var activeIds = {};
+    weekCheckins.forEach(function (c) { activeIds[c.employeeId] = 1; });
     var tasks = DB.list('tasks');
     return {
-      activeCount: activeCount, curWeek: curWeek, curReports: curReports, prevReports: prevReports,
-      rate: activeCount ? Math.round(curReports / activeCount * 100) : 0,
-      hours: Math.round(hours * 10) / 10, logCount: weekLogs.length,
-      weekLogs: weekLogs, pendingTasks: tasks.filter(function (t) { return t.status !== 'done'; }).length,
+      curWeek: DB.currentWeek(),
+      todayCount: checkins.filter(function (c) { return c.date === today; }).length,
+      weekCount: weekCheckins.length,
+      prevCount: prevCheckins.length,
+      activePeople: Object.keys(activeIds).length,
+      hours: Math.round(hours * 10) / 10,
+      weekCheckins: weekCheckins,
+      pendingTasks: tasks.filter(function (t) { return t.status !== 'done'; }).length,
       doneTasks: tasks.filter(function (t) { return t.status === 'done'; }).length
     };
   }
@@ -191,46 +220,47 @@
   }
   function viewDashboard() {
     var s = stats();
-    var delta = s.curReports - s.prevReports;
+    var delta = s.weekCount - s.prevCount;
     var anns = DB.list('announcements').slice().sort(function (a, b) { return (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0); }).slice(0, 3);
-    var latest = DB.list('reports').filter(function (r) { return r.status === 'submitted'; })
-      .sort(function (a, b) { return (b.createdAt || '').localeCompare(a.createdAt || ''); }).slice(0, 5);
+    var latest = DB.list('checkins').slice().sort(function (a, b) { return (b.date + b.createdAt).localeCompare(a.date + a.createdAt); }).slice(0, 5);
     var upcoming = DB.list('events').filter(function (e) { return e.date >= DB.today(); })
       .sort(function (a, b) { return (a.date + a.time).localeCompare(b.date + b.time); }).slice(0, 3);
 
-    var html = '<div class="page-head"><div><h2>部门运营概览</h2><p>欢迎回来，以下是 ' + esc(DB.weekLabel(s.curWeek)) + ' 的工作数据</p></div>' +
+    var html = '<div class="page-head"><div><h2>部门运营概览</h2><p>欢迎回来，数据来自每日任务打卡 · ' + esc(DB.weekLabel(s.curWeek)) + '</p></div>' +
       '<div class="head-actions">' +
-      '<button class="btn btn-outline" data-action="open-log-form"><i class="fa-solid fa-plus"></i>记工作</button>' +
+      '<button class="btn btn-outline" data-action="open-checkin-form"><i class="fa-solid fa-circle-check"></i>任务打卡</button>' +
       '<button class="btn btn-outline" data-action="open-task-form"><i class="fa-solid fa-list-check"></i>建任务</button>' +
-      '<button class="btn btn-primary" data-action="open-report-form"><i class="fa-solid fa-pen"></i>写周报</button>' +
+      '<button class="btn btn-primary" data-view="summary"><i class="fa-solid fa-chart-simple"></i>工作汇总</button>' +
       '</div></div>';
 
     html += '<div class="grid kpi-grid">' +
-      kpiCard({ icon: 'fa-users', bg: 'rgba(124,124,255,.16)', color: '#a5b4fc', trend: '在岗', value: s.activeCount, label: '部门成员', foot: '共 ' + DB.list('employees').length + ' 份员工档案' }) +
-      kpiCard({ icon: 'fa-file-circle-check', bg: 'rgba(52,211,153,.14)', color: '#6ee7b7', trend: (delta >= 0 ? '+' : '') + delta + ' 篇', warn: delta < 0, value: s.curReports, label: '本周提交周报', foot: '提交率约 ' + s.rate + '%' }) +
-      kpiCard({ icon: 'fa-clock', bg: 'rgba(251,191,36,.14)', color: '#fcd34d', trend: s.logCount + ' 条', value: s.hours, label: '本周记录工时', foot: '来自工作记录自动汇总' }) +
-      kpiCard({ icon: 'fa-list-check', bg: 'rgba(167,139,250,.16)', color: '#c4b5fd', trend: '完成 ' + s.doneTasks, value: s.pendingTasks, label: '进行中任务', foot: '待处理事项需及时跟进' }) +
+      kpiCard({ icon: 'fa-circle-check', bg: 'rgba(124,124,255,.16)', color: '#a5b4fc', trend: '今日 ' + s.todayCount + ' 次', value: s.weekCount, label: '本周打卡次数', foot: '每日记录任务进展' }) +
+      kpiCard({ icon: 'fa-clock', bg: 'rgba(52,211,153,.14)', color: '#6ee7b7', trend: (delta >= 0 ? '+' : '') + delta + ' 次', warn: delta < 0, value: s.hours, label: '本周投入工时', foot: '由打卡记录自动汇总' }) +
+      kpiCard({ icon: 'fa-users', bg: 'rgba(251,191,36,.14)', color: '#fcd34d', trend: '共 ' + activeEmps().length + ' 人', value: s.activePeople, label: '本周活跃成员', foot: '有打卡记录的成员数' }) +
+      kpiCard({ icon: 'fa-list-check', bg: 'rgba(167,139,250,.16)', color: '#c4b5fd', trend: '完成 ' + s.doneTasks, value: s.pendingTasks, label: '进行中任务', foot: '打卡可推进任务状态' }) +
       '</div>';
 
     html += '<div class="grid chart-grid">' +
-      '<div class="card chart-card span-8"><div class="card-head"><div><h3>周报提交趋势</h3><p>近 8 周提交数量与团队人数对比</p></div><span class="badge blue">近 8 周</span></div>' +
+      '<div class="card chart-card span-8"><div class="card-head"><div><h3>打卡与工时趋势</h3><p>近 8 周打卡次数与投入工时</p></div><span class="badge blue">近 8 周</span></div>' +
       '<div class="card-body"><div class="chart-box"><canvas id="chartTrend"></canvas></div></div></div>' +
-      '<div class="card chart-card span-4"><div class="card-head"><div><h3>工作类型分布</h3><p>本周工作记录占比</p></div></div>' +
+      '<div class="card chart-card span-4"><div class="card-head"><div><h3>工作类型分布</h3><p>本周打卡工时占比</p></div></div>' +
       '<div class="card-body"><div class="chart-box"><canvas id="chartCategory"></canvas></div></div></div>' +
-      '<div class="card chart-card span-8"><div class="card-head"><div><h3>成员工作量排行</h3><p>本周各成员记录工时（小时）</p></div></div>' +
+      '<div class="card chart-card span-8"><div class="card-head"><div><h3>成员工作量排行</h3><p>本周各成员打卡工时（小时）</p></div></div>' +
       '<div class="card-body"><div class="chart-box"><canvas id="chartWorkload"></canvas></div></div></div>' +
       '<div class="card chart-card span-4"><div class="card-head"><div><h3>任务状态</h3><p>团队任务完成情况</p></div></div>' +
       '<div class="card-body"><div class="chart-box"><canvas id="chartTasks"></canvas></div></div></div>' +
       '</div>';
 
     html += '<div class="grid dash-bottom">' +
-      '<div class="card"><div class="card-head"><div><h3>最新周报</h3><p>团队近期提交的工作总结</p></div><button class="btn btn-light btn-sm" data-view="reports">查看全部</button></div>' +
-      '<div class="card-body"><ul class="list">' + (latest.length ? latest.map(function (r) {
-        return '<li class="list-row">' + avatar(r.employeeId) + '<div class="list-row-main">' +
-          '<div class="list-row-title">' + esc(r.project || '工作周报') + ' · ' + esc(empName(r.employeeId)) + '</div>' +
-          '<div class="list-row-sub">' + esc(r.week) + ' · ' + esc(String(r.completed || '').slice(0, 42)) + '…</div></div>' +
-          '<span class="badge gray">' + esc(r.hours) + 'h</span></li>';
-      }).join('') : '<li class="muted small">暂无周报</li>') + '</ul></div></div>' +
+      '<div class="card"><div class="card-head"><div><h3>最新打卡</h3><p>团队近期任务进展</p></div><button class="btn btn-light btn-sm" data-view="checkins">查看全部</button></div>' +
+      '<div class="card-body"><ul class="list">' + (latest.length ? latest.map(function (c) {
+        var t = DB.find('tasks', c.taskId);
+        return '<li class="list-row">' + avatar(c.employeeId) + '<div class="list-row-main">' +
+          '<div class="list-row-title">' + esc(empName(c.employeeId)) + ' · ' + esc(t ? t.title : '任务已删除') + '</div>' +
+          '<div class="list-row-sub">' + fmtDate(c.date) + ' · ' + esc(String(c.content || '').slice(0, 36)) + '</div></div>' +
+          '<span class="badge ' + (c.status === 'done' ? 'green' : c.status === 'blocked' ? 'red' : 'blue') + '">' + esc(CHECKIN_STATUS[c.status] || '推进中') + '</span>' +
+          '<span class="badge gray">' + esc(c.hours) + 'h</span></li>';
+      }).join('') : '<li class="muted small">暂无打卡，去任务看板打卡吧</li>') + '</ul></div></div>' +
       '<div>' +
       '<div class="card" style="margin-bottom:18px"><div class="card-head"><div><h3>部门公告</h3><p>重要信息及时同步</p></div><button class="btn btn-light btn-sm" data-view="announcements">全部</button></div>' +
       '<div class="card-body"><ul class="list">' + (anns.length ? anns.map(function (a) {
@@ -260,22 +290,26 @@
     Chart.defaults.font.family = '"Inter","JetBrains Mono","PingFang SC","Microsoft YaHei",sans-serif';
     Chart.defaults.color = '#8fa3c8';
     var weeks = recentWeeks(8).reverse();
-    var reports = DB.list('reports');
+    var checkins = DB.list('checkins');
+    function checkinsOfWeek(w) {
+      var r = DB.weekRange(w);
+      return checkins.filter(function (c) { return c.date >= r.start && c.date <= r.end; });
+    }
     createChart('chartTrend', {
       type: 'bar',
       data: {
         labels: weeks.map(function (w) { return w.slice(5); }),
         datasets: [
-          { label: '已提交', data: weeks.map(function (w) { return reports.filter(function (r) { return r.week === w && r.status === 'submitted'; }).length; }), backgroundColor: '#7c7cff', borderRadius: 6, maxBarThickness: 26 },
-          { label: '草稿', data: weeks.map(function (w) { return reports.filter(function (r) { return r.week === w && r.status === 'draft'; }).length; }), backgroundColor: 'rgba(124,124,255,.35)', borderRadius: 6, maxBarThickness: 26 }
+          { type: 'bar', label: '打卡次数', data: weeks.map(function (w) { return checkinsOfWeek(w).length; }), backgroundColor: '#7c7cff', borderRadius: 6, maxBarThickness: 24, yAxisID: 'y' },
+          { type: 'line', label: '投入工时', data: weeks.map(function (w) { return Math.round(checkinsOfWeek(w).reduce(function (a, c) { return a + Number(c.hours || 0); }, 0)); }), borderColor: '#22d3ee', backgroundColor: 'rgba(34,211,238,.15)', tension: .35, yAxisID: 'y1', pointRadius: 3 }
         ]
       },
-      options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'top', labels: { boxWidth: 10, boxHeight: 10, usePointStyle: true } } }, scales: { y: { beginAtZero: true, ticks: { precision: 0 }, grid: { color: 'rgba(148,163,184,.12)' } }, x: { grid: { display: false } } } }
+      options: { responsive: true, maintainAspectRatio: false, interaction: { mode: 'index', intersect: false }, plugins: { legend: { position: 'top', labels: { boxWidth: 10, boxHeight: 10, usePointStyle: true } } }, scales: { y: { beginAtZero: true, ticks: { precision: 0 }, grid: { color: 'rgba(148,163,184,.12)' } }, y1: { position: 'right', beginAtZero: true, grid: { display: false } }, x: { grid: { display: false } } } }
     });
 
     var s = stats();
     var catMap = {};
-    s.weekLogs.forEach(function (l) { catMap[l.category] = (catMap[l.category] || 0) + (Number(l.hours) || 0); });
+    s.weekCheckins.forEach(function (c) { catMap[c.category || '其他'] = (catMap[c.category || '其他'] || 0) + (Number(c.hours) || 0); });
     var catKeys = Object.keys(catMap);
     var palette = ['#7c7cff', '#22d3ee', '#fbbf24', '#34d399', '#a78bfa', '#fb7185', '#64748b'];
     createChart('chartCategory', {
@@ -285,7 +319,7 @@
     });
 
     var workMap = {};
-    s.weekLogs.forEach(function (l) { workMap[l.employeeId] = (workMap[l.employeeId] || 0) + (Number(l.hours) || 0); });
+    s.weekCheckins.forEach(function (c) { workMap[c.employeeId] = (workMap[c.employeeId] || 0) + (Number(c.hours) || 0); });
     var ranked = Object.keys(workMap).map(function (id) { return { id: id, hours: workMap[id] }; }).sort(function (a, b) { return b.hours - a.hours; }).slice(0, 6).reverse();
     createChart('chartWorkload', {
       type: 'bar',
@@ -309,20 +343,20 @@
   /* ---------- 员工档案 ---------- */
   function viewEmployees() {
     var emps = DB.list('employees');
-    var reports = DB.list('reports'), logs = DB.list('logs'), tasks = DB.list('tasks');
+    var checkins = DB.list('checkins'), tasks = DB.list('tasks');
     var html = '<div class="page-head"><div><h2>员工档案</h2><p>共 ' + emps.length + ' 位成员，其中在岗 ' + activeEmps().length + ' 人</p></div>' +
       '<div class="head-actions">' + (isAdmin() ? '<button class="btn btn-primary" data-action="open-emp-form"><i class="fa-solid fa-user-plus"></i>新增员工</button>' : '<button class="btn btn-outline" data-action="admin-required"><i class="fa-solid fa-lock"></i>管理员可编辑</button>') + '</div></div>';
     html += '<div class="emp-grid">' + emps.map(function (e) {
-      var rc = reports.filter(function (r) { return r.employeeId === e.id; }).length;
-      var h = logs.filter(function (l) { return l.employeeId === e.id; }).reduce(function (a, b) { return a + Number(b.hours || 0); }, 0);
+      var rc = checkins.filter(function (c) { return c.employeeId === e.id; }).length;
+      var h = checkins.filter(function (c) { return c.employeeId === e.id; }).reduce(function (a, b) { return a + Number(b.hours || 0); }, 0);
       var tc = tasks.filter(function (t) { return t.assigneeId === e.id && t.status !== 'done'; }).length;
       return '<div class="card emp-card">' +
-        (isAdmin() ? '<div class="emp-card-actions"><button class="icon-btn" data-action="edit-emp" data-id="' + e.id + '" title="编辑"><i class="fa-solid fa-pen"></i></button>' +
-          '<button class="icon-btn danger" data-action="delete-emp" data-id="' + e.id + '" title="删除"><i class="fa-solid fa-trash"></i></button></div>' : '') +
+        (isAdmin() ? '<div class="emp-card-actions"><button class="icon-btn" data-action="edit-emp" data-id="' + e.id + '" title="编辑员工信息"><i class="fa-solid fa-pen"></i></button>' +
+          '<button class="icon-btn danger" data-action="delete-emp" data-id="' + e.id + '" title="删除员工（清理业务数据不会删除档案）"><i class="fa-solid fa-trash"></i></button></div>' : '') +
         '<div class="emp-top">' + avatar(e.id, 'lg') + '<div><h4>' + esc(e.name) + ' <span class="badge ' + (e.status === 'active' ? 'green' : 'gray') + '">' + (e.status === 'active' ? '在岗' : '离职') + '</span></h4>' +
         '<p>' + esc(e.position) + ' · ' + esc(e.team) + '</p><p class="small muted">' + esc(e.code) + '</p></div></div>' +
         '<div style="margin-top:14px">' + (e.skills || []).map(function (sk) { return '<span class="tag">' + esc(sk) + '</span>'; }).join('') + '</div>' +
-        '<div class="emp-stats"><div class="emp-stat"><strong>' + rc + '</strong><small>周报数</small></div>' +
+        '<div class="emp-stats"><div class="emp-stat"><strong>' + rc + '</strong><small>打卡次数</small></div>' +
         '<div class="emp-stat"><strong>' + Math.round(h) + 'h</strong><small>累计工时</small></div>' +
         '<div class="emp-stat"><strong>' + tc + '</strong><small>待办任务</small></div></div>' +
         '<div class="divider" style="margin:13px 0"></div><div class="small muted"><i class="fa-regular fa-envelope"></i> ' + esc(e.email) + '</div>' +
@@ -363,26 +397,31 @@
       '<div class="search-box"><i class="fa-solid fa-magnifying-glass"></i><input id="repSearch" placeholder="搜索姓名 / 项目 / 内容" value="' + esc(state.repSearch || '') + '"></div>' +
       '<select class="form-select" id="repEmp"><option value="">全部成员</option>' + activeEmps().map(function (e) { return '<option value="' + e.id + '"' + (state.repEmp === e.id ? ' selected' : '') + '>' + esc(e.name) + '</option>'; }).join('') + '</select>' +
       '<select class="form-select" id="repWeek"><option value="">全部周次</option>' + recentWeeks(12).map(function (w) { return '<option value="' + w + '"' + (state.repWeek === w ? ' selected' : '') + '>' + esc(w) + '</option>'; }).join('') + '</select>' +
-      '<button class="btn btn-outline btn-sm" data-action="clear-report-filter">重置</button></div>';
+      '<select class="form-select" id="repUrgency"><option value="">全部紧急度</option>' + PRIO_LEVELS.map(function (v) { return '<option' + (state.repUrgency === v ? ' selected' : '') + '>' + esc(v) + '</option>'; }).join('') + '</select>' +
+      '<select class="form-select" id="repImportance"><option value="">全部重要度</option>' + PRIO_LEVELS.map(function (v) { return '<option' + (state.repImportance === v ? ' selected' : '') + '>' + esc(v) + '</option>'; }).join('') + '</select>' +
+      '<button class="btn btn-outline btn-sm" data-action="clear-report-filter">重置</button></div>' + batchBar('reports');
     var kw = (state.repSearch || '').toLowerCase();
     var rows = reports.filter(function (r) {
       if (state.repEmp && r.employeeId !== state.repEmp) return false;
       if (state.repWeek && r.week !== state.repWeek) return false;
+      if (state.repUrgency && r.urgency !== state.repUrgency) return false;
+      if (state.repImportance && r.importance !== state.repImportance) return false;
       if (kw) {
         var text = (empName(r.employeeId) + r.project + r.completed + r.plan + r.category).toLowerCase();
         if (text.indexOf(kw) < 0) return false;
       }
       return true;
     }).sort(function (a, b) { return (b.week + b.createdAt).localeCompare(a.week + a.createdAt); });
-    html += '<div class="table-wrap"><table class="data-table"><thead><tr><th>成员</th><th>周次</th><th>项目 / 类型</th><th>本周工作摘要</th><th>工时</th><th>状态</th><th class="text-right">操作</th></tr></thead><tbody>';
+    html += '<div class="table-wrap"><table class="data-table"><thead><tr><th>' + batchAllBox('reports', rows.map(function (r) { return r.id; })) + '</th><th>成员</th><th>周次</th><th>项目 / 类型</th><th>本周工作摘要</th><th>工时</th><th>紧急 / 重要</th><th>状态</th><th class="text-right">操作</th></tr></thead><tbody>';
     if (!rows.length) {
-      html += '<tr><td colspan="7"><div class="empty-state"><i class="fa-regular fa-folder-open"></i><strong>没有匹配的周报</strong><p>调整筛选条件或新增一份周报</p></div></td></tr>';
+      html += '<tr><td colspan="9"><div class="empty-state"><i class="fa-regular fa-folder-open"></i><strong>没有匹配的周报</strong><p>调整筛选条件或新增一份周报</p></div></td></tr>';
     } else {
       rows.forEach(function (r) {
-        html += '<tr><td><div class="cell-person">' + avatar(r.employeeId, 'sm') + '<div><strong>' + esc(empName(r.employeeId)) + '</strong><small>' + esc((empById(r.employeeId) || {}).position || '') + '</small></div></div></td>' +
+        html += '<tr><td>' + batchBox('reports', r.id) + '</td><td><div class="cell-person">' + avatar(r.employeeId, 'sm') + '<div><strong>' + esc(empName(r.employeeId)) + '</strong><small>' + esc((empById(r.employeeId) || {}).position || '') + '</small></div></div></td>' +
           '<td class="nowrap">' + esc(r.week) + '</td><td><strong class="small">' + esc(r.project || '—') + '</strong><br><span class="badge gray">' + esc(r.category) + '</span></td>' +
           '<td style="max-width:320px"><div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + esc(String(r.completed || '').slice(0, 48)) + '</div></td>' +
           '<td class="nowrap">' + esc(r.hours) + ' h</td>' +
+          '<td class="nowrap">' + prioBadge(r.urgency || '中') + ' ' + prioBadge(r.importance || '中') + '</td>' +
           '<td><span class="badge ' + (r.status === 'submitted' ? 'green' : 'amber') + '">' + (r.status === 'submitted' ? '已提交' : '草稿') + '</span></td>' +
           '<td><div class="row-actions"><button class="icon-btn" data-action="view-report" data-id="' + r.id + '" title="查看详情"><i class="fa-regular fa-eye"></i></button>' +
           (isAdmin() ? '<button class="icon-btn" data-action="edit-report" data-id="' + r.id + '" title="编辑"><i class="fa-solid fa-pen"></i></button><button class="icon-btn danger" data-action="delete-report" data-id="' + r.id + '" title="删除"><i class="fa-solid fa-trash"></i></button>' : '') +
@@ -396,13 +435,15 @@
     var r = id ? DB.find('reports', id) : null;
     if (id && !requireAdmin()) return;
     if (!activeEmps().length) { toast('请先添加员工档案', 'error'); return; }
-    var f = r || { employeeId: activeEmps()[0].id, week: DB.currentWeek(), project: PROJECTS[0], category: CATEGORIES[0], hours: 40, completed: '', progress: '', plan: '', issues: '', support: '', status: 'submitted' };
+    var f = r || { employeeId: activeEmps()[0].id, week: DB.currentWeek(), project: PROJECTS[0], category: CATEGORIES[0], hours: 40, completed: '', progress: '', plan: '', issues: '', support: '', urgency: '中', importance: '中', status: 'submitted' };
     openModal(modalHead(r ? '编辑周报' : '填写工作周报', r ? '管理员编辑模式' : '请选择自己的信息，填写本周工作内容') +
       '<form id="reportForm"><div class="modal-body">' +
       '<div class="form-row"><div class="form-group"><label class="form-label">填写人<span class="req">*</span></label><select class="form-select" name="employeeId" style="width:100%" required>' + empOptions(f.employeeId) + '</select></div>' +
       '<div class="form-group"><label class="form-label">周次<span class="req">*</span></label><input class="form-input" type="week" name="week" value="' + esc(f.week) + '" required></div></div>' +
       '<div class="form-row"><div class="form-group"><label class="form-label">所属项目</label><select class="form-select" name="project" style="width:100%">' + options(PROJECTS, f.project) + '</select></div>' +
       '<div class="form-group"><label class="form-label">工作类型</label><select class="form-select" name="category" style="width:100%">' + options(CATEGORIES, f.category) + '</select></div></div>' +
+      '<div class="form-row"><div class="form-group"><label class="form-label">紧急程度</label><select class="form-select" name="urgency" style="width:100%">' + options(PRIO_LEVELS, f.urgency || '中') + '</select></div>' +
+      '<div class="form-group"><label class="form-label">重要程度</label><select class="form-select" name="importance" style="width:100%">' + options(PRIO_LEVELS, f.importance || '中') + '</select></div></div>' +
       '<div class="form-group"><label class="form-label">本周工作时间（小时）</label><input class="form-input" type="number" name="hours" min="0" max="80" step="0.5" value="' + esc(f.hours) + '"></div>' +
       '<div class="form-group"><label class="form-label">本周完成工作<span class="req">*</span></label><textarea class="form-textarea" name="completed" placeholder="请描述本周已完成的主要工作与成果" required>' + esc(f.completed) + '</textarea></div>' +
       '<div class="form-group"><label class="form-label">进行中的工作</label><textarea class="form-textarea" name="progress" placeholder="当前推进中的事项与进度">' + esc(f.progress) + '</textarea></div>' +
@@ -421,7 +462,7 @@
     }
     openModal(modalHead('周报详情', r.week + ' · ' + DB.weekRange(r.week).start + ' 至 ' + DB.weekRange(r.week).end) +
       '<div class="modal-body"><div style="display:flex;align-items:center;gap:12px;margin-bottom:18px">' + avatar(r.employeeId, 'lg') +
-      '<div><div class="strong" style="font-size:15px">' + esc(emp.name) + '</div><div class="small muted">' + esc(emp.position || '') + ' · ' + esc(r.project || '') + ' · ' + esc(r.hours) + ' 小时</div></div>' +
+      '<div><div class="strong" style="font-size:15px">' + esc(emp.name) + '</div><div class="small muted">' + esc(emp.position || '') + ' · ' + esc(r.project || '') + ' · ' + esc(r.hours) + ' 小时 · 紧急 ' + esc(r.urgency || '中') + ' · 重要 ' + esc(r.importance || '中') + '</div></div>' +
       '<span class="badge ' + (r.status === 'submitted' ? 'green' : 'amber') + '" style="margin-left:auto">' + (r.status === 'submitted' ? '已提交' : '草稿') + '</span></div>' +
       block('本周完成工作', r.completed) + block('进行中的工作', r.progress) + block('下周工作计划', r.plan) +
       block('遇到的问题', r.issues) + block('需要的支持', r.support) +
@@ -441,7 +482,7 @@
       '<div class="search-box"><i class="fa-solid fa-magnifying-glass"></i><input id="logSearch" placeholder="搜索工作内容 / 项目" value="' + esc(state.logSearch || '') + '"></div>' +
       '<select class="form-select" id="logEmp"><option value="">全部成员</option>' + activeEmps().map(function (e) { return '<option value="' + e.id + '"' + (state.logEmp === e.id ? ' selected' : '') + '>' + esc(e.name) + '</option>'; }).join('') + '</select>' +
       '<select class="form-select" id="logCat"><option value="">全部类型</option>' + CATEGORIES.map(function (c) { return '<option' + (state.logCat === c ? ' selected' : '') + '>' + esc(c) + '</option>'; }).join('') + '</select>' +
-      '<button class="btn btn-outline btn-sm" data-action="clear-log-filter">重置</button></div>';
+      '<button class="btn btn-outline btn-sm" data-action="clear-log-filter">重置</button></div>' + batchBar('logs');
     var kw = (state.logSearch || '').toLowerCase();
     var rows = logs.filter(function (l) {
       if (state.logEmp && l.employeeId !== state.logEmp) return false;
@@ -449,10 +490,10 @@
       if (kw && (l.content + l.project + empName(l.employeeId)).toLowerCase().indexOf(kw) < 0) return false;
       return true;
     }).sort(function (a, b) { return (b.date + b.createdAt).localeCompare(a.date + a.createdAt); }).slice(0, 80);
-    html += '<div class="table-wrap"><table class="data-table"><thead><tr><th>日期</th><th>成员</th><th>项目 / 类型</th><th>工作内容</th><th>工时</th>' + (isAdmin() ? '<th class="text-right">操作</th>' : '') + '</tr></thead><tbody>';
-    if (!rows.length) html += '<tr><td colspan="6"><div class="empty-state"><i class="fa-regular fa-clock"></i><strong>暂无工作记录</strong><p>记录每天的工作内容，便于统计与复盘</p></div></td></tr>';
+    html += '<div class="table-wrap"><table class="data-table"><thead><tr><th>' + batchAllBox('logs', rows.map(function (l) { return l.id; })) + '</th><th>日期</th><th>成员</th><th>项目 / 类型</th><th>工作内容</th><th>工时</th>' + (isAdmin() ? '<th class="text-right">操作</th>' : '') + '</tr></thead><tbody>';
+    if (!rows.length) html += '<tr><td colspan="7"><div class="empty-state"><i class="fa-regular fa-clock"></i><strong>暂无工作记录</strong><p>记录每天的工作内容，便于统计与复盘</p></div></td></tr>';
     rows.forEach(function (l) {
-      html += '<tr><td class="nowrap">' + fmtDate(l.date) + '</td><td><div class="cell-person">' + avatar(l.employeeId, 'sm') + '<div><strong>' + esc(empName(l.employeeId)) + '</strong></div></div></td>' +
+      html += '<tr><td>' + batchBox('logs', l.id) + '</td><td class="nowrap">' + fmtDate(l.date) + '</td><td><div class="cell-person">' + avatar(l.employeeId, 'sm') + '<div><strong>' + esc(empName(l.employeeId)) + '</strong></div></div></td>' +
         '<td><strong class="small">' + esc(l.project || '—') + '</strong><br><span class="badge gray">' + esc(l.category) + '</span></td>' +
         '<td style="max-width:420px">' + esc(l.content) + '</td><td class="nowrap">' + esc(l.hours) + ' h</td>' +
         (isAdmin() ? '<td><div class="row-actions"><button class="icon-btn danger" data-action="delete-log" data-id="' + l.id + '" title="删除"><i class="fa-solid fa-trash"></i></button></div></td>' : '') + '</tr>';
@@ -473,26 +514,170 @@
       '</div>' + modalFoot('保存记录', 'logForm') + '</form>');
   }
 
+  /* ---------- 任务打卡 ---------- */
+  function taskOptions(selected) {
+    var html = '<option value="">请选择关联任务</option>';
+    DB.list('tasks').forEach(function (t) {
+      html += '<option value="' + t.id + '"' + (t.id === selected ? ' selected' : '') + '>' +
+        esc(t.title) + ' · ' + esc(empName(t.assigneeId)) + '</option>';
+    });
+    return html;
+  }
+  function openCheckinForm(id, taskId) {
+    if (id && !requireAdmin()) return;
+    var c = id ? DB.find('checkins', id) : null;
+    if (!activeEmps().length) { toast('请先添加员工档案', 'error'); return; }
+    if (!DB.list('tasks').length) { toast('请先在任务看板创建任务', 'error'); return; }
+    var task = taskId ? DB.find('tasks', taskId) : null;
+    var f = c || {
+      employeeId: task ? task.assigneeId : activeEmps()[0].id,
+      taskId: taskId || DB.list('tasks')[0].id,
+      date: DB.today(), hours: 2, status: 'progress', content: ''
+    };
+    openModal(modalHead(c ? '编辑打卡' : '任务打卡', c ? '管理员编辑模式' : '选择自己的任务，随时记录进展') +
+      '<form id="checkinForm"><div class="modal-body">' +
+      '<div class="form-row"><div class="form-group"><label class="form-label">打卡人<span class="req">*</span></label><select class="form-select" name="employeeId" style="width:100%" required>' + empOptions(f.employeeId) + '</select></div>' +
+      '<div class="form-group"><label class="form-label">关联任务<span class="req">*</span></label><select class="form-select" name="taskId" style="width:100%" required>' + taskOptions(f.taskId) + '</select></div></div>' +
+      '<div class="form-row"><div class="form-group"><label class="form-label">日期<span class="req">*</span></label><input class="form-input" type="date" name="date" value="' + esc(f.date) + '" required></div>' +
+      '<div class="form-group"><label class="form-label">投入工时</label><input class="form-input" type="number" name="hours" min="0" max="24" step="0.5" value="' + esc(f.hours) + '"></div></div>' +
+      '<div class="form-group"><label class="form-label">进展状态</label><select class="form-select" name="status" style="width:100%">' +
+      Object.keys(CHECKIN_STATUS).map(function (k) { return '<option value="' + k + '"' + (f.status === k ? ' selected' : '') + '>' + CHECKIN_STATUS[k] + '</option>'; }).join('') +
+      '</select><p class="form-hint">选择“已完成”会自动把关联任务标记为已完成。</p></div>' +
+      '<div class="form-group"><label class="form-label">本次工作内容<span class="req">*</span></label><textarea class="form-textarea" name="content" placeholder="简要描述本次推进了什么、产出是什么" required>' + esc(f.content) + '</textarea></div>' +
+      '</div>' + modalFoot(c ? '保存修改' : '提交打卡', 'checkinForm') + '</form>', 'wide');
+  }
+  function viewCheckins() {
+    var list = DB.list('checkins');
+    var kw = (state.ckSearch || '').toLowerCase();
+    var rows = list.filter(function (c) {
+      if (state.ckEmp && c.employeeId !== state.ckEmp) return false;
+      if (state.ckTask && c.taskId !== state.ckTask) return false;
+      if (state.ckStatus && c.status !== state.ckStatus) return false;
+      if (kw && (c.content + empName(c.employeeId) + (DB.find('tasks', c.taskId) || {}).title).toLowerCase().indexOf(kw) < 0) return false;
+      return true;
+    }).sort(function (a, b) { return (b.date + b.createdAt).localeCompare(a.date + a.createdAt); }).slice(0, 120);
+    var todayCount = list.filter(function (c) { return c.date === DB.today(); }).length;
+    var html = '<div class="page-head"><div><h2>任务打卡</h2><p>今日已打卡 ' + todayCount + ' 次 · 累计 ' + list.length + ' 条任务进展</p></div>' +
+      '<div class="head-actions"><button class="btn btn-primary" data-action="open-checkin-form"><i class="fa-solid fa-circle-check"></i>立即打卡</button></div></div>';
+    html += '<div class="card"><div class="toolbar">' +
+      '<div class="search-box"><i class="fa-solid fa-magnifying-glass"></i><input id="ckSearch" placeholder="搜索员工 / 任务 / 内容" value="' + esc(state.ckSearch || '') + '"></div>' +
+      '<select class="form-select" id="ckEmp"><option value="">全部成员</option>' + activeEmps().map(function (e) { return '<option value="' + e.id + '"' + (state.ckEmp === e.id ? ' selected' : '') + '>' + esc(e.name) + '</option>'; }).join('') + '</select>' +
+      '<select class="form-select" id="ckTask"><option value="">全部任务</option>' + DB.list('tasks').map(function (t) { return '<option value="' + t.id + '"' + (state.ckTask === t.id ? ' selected' : '') + '>' + esc(t.title) + '</option>'; }).join('') + '</select>' +
+      '<select class="form-select" id="ckStatus"><option value="">全部状态</option>' + Object.keys(CHECKIN_STATUS).map(function (k) { return '<option value="' + k + '"' + (state.ckStatus === k ? ' selected' : '') + '>' + CHECKIN_STATUS[k] + '</option>'; }).join('') + '</select>' +
+      '<button class="btn btn-outline btn-sm" data-action="clear-checkin-filter">重置</button></div>' + batchBar('checkins');
+    html += '<div class="table-wrap"><table class="data-table"><thead><tr><th>' + batchAllBox('checkins', rows.map(function (c) { return c.id; })) + '</th><th>日期</th><th>打卡人</th><th>关联任务</th><th>工作内容</th><th>状态</th><th>工时</th>' + (isAdmin() ? '<th class="text-right">操作</th>' : '') + '</tr></thead><tbody>';
+    if (!rows.length) html += '<tr><td colspan="8"><div class="empty-state"><i class="fa-regular fa-circle-check"></i><strong>暂无打卡记录</strong><p>到任务看板选择任务，随时记录进展</p></div></td></tr>';
+    rows.forEach(function (c) {
+      var t = DB.find('tasks', c.taskId);
+      html += '<tr><td>' + batchBox('checkins', c.id) + '</td><td class="nowrap">' + fmtDate(c.date) + '</td>' +
+        '<td><div class="cell-person">' + avatar(c.employeeId, 'sm') + '<div><strong>' + esc(empName(c.employeeId)) + '</strong></div></div></td>' +
+        '<td><strong class="small">' + esc(t ? t.title : '任务已删除') + '</strong></td>' +
+        '<td style="max-width:360px">' + esc(c.content) + '</td>' +
+        '<td><span class="badge ' + (c.status === 'done' ? 'green' : c.status === 'blocked' ? 'red' : 'blue') + '">' + esc(CHECKIN_STATUS[c.status] || '推进中') + '</span></td>' +
+        '<td class="nowrap">' + esc(c.hours) + ' h</td>' +
+        (isAdmin() ? '<td><div class="row-actions"><button class="icon-btn" data-action="edit-checkin" data-id="' + c.id + '" title="编辑"><i class="fa-solid fa-pen"></i></button><button class="icon-btn danger" data-action="delete-checkin" data-id="' + c.id + '" title="删除"><i class="fa-solid fa-trash"></i></button></div></td>' : '') + '</tr>';
+    });
+    html += '</tbody></table></div></div>';
+    return html;
+  }
+  function viewSummaryDetail(empId, week) {
+    var range = DB.weekRange(week);
+    var rows = DB.list('checkins').filter(function (c) { return c.employeeId === empId && c.date >= range.start && c.date <= range.end; })
+      .sort(function (a, b) { return a.date.localeCompare(b.date); });
+    var html = modalHead(empName(empId) + ' · ' + week + ' 工作明细', range.start + ' 至 ' + range.end) + '<div class="modal-body">';
+    rows.forEach(function (c) {
+      var t = DB.find('tasks', c.taskId);
+      html += '<div class="list-row">' + '<div class="list-row-main"><div class="list-row-title">' + fmtDate(c.date) + ' · ' + esc(t ? t.title : '任务已删除') + '</div>' +
+        '<div class="list-row-sub">' + esc(c.content) + '</div></div><span class="badge ' + (c.status === 'done' ? 'green' : 'blue') + '">' + esc(CHECKIN_STATUS[c.status] || '推进中') + '</span><span class="badge gray">' + esc(c.hours) + 'h</span></div>';
+    });
+    if (!rows.length) html += '<div class="empty-state"><strong>本周暂无打卡</strong></div>';
+    html += '</div><div class="modal-foot"><button class="btn btn-outline" data-action="close-modal">关闭</button></div>';
+    openModal(html, 'wide');
+  }
+  function exportSummaryCSV(week, empId) {
+    var range = DB.weekRange(week);
+    var rows = DB.list('checkins').filter(function (c) { return c.date >= range.start && c.date <= range.end && (!empId || c.employeeId === empId); });
+    var lines = ['日期,员工,关联任务,状态,工时,内容'];
+    rows.forEach(function (c) {
+      var t = DB.find('tasks', c.taskId);
+      lines.push([c.date, empName(c.employeeId), t ? t.title : '任务已删除', CHECKIN_STATUS[c.status] || '推进中', c.hours, '"' + String(c.content || '').replace(/"/g, '""') + '"'].join(','));
+    });
+    var url = URL.createObjectURL(new Blob(['\ufeff' + lines.join('\n')], { type: 'text/csv;charset=utf-8' }));
+    var a = document.createElement('a'); a.href = url; a.download = '工作汇总_' + week + '.csv';
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+    toast('汇总 CSV 已下载');
+  }
+  function viewSummary() {
+    var week = state.sumWeek || DB.currentWeek();
+    var range = DB.weekRange(week);
+    var emp = state.sumEmp || '';
+    var rows = DB.list('checkins').filter(function (c) { return c.date >= range.start && c.date <= range.end && (!emp || c.employeeId === emp); });
+    var totalHours = rows.reduce(function (a, c) { return a + Number(c.hours || 0); }, 0);
+    var doneCount = rows.filter(function (c) { return c.status === 'done'; }).length;
+    var ids = {}; rows.forEach(function (c) { ids[c.employeeId] = 1; });
+    var groups = {};
+    rows.forEach(function (c) {
+      if (!groups[c.employeeId]) groups[c.employeeId] = { count: 0, hours: 0, tasks: {}, done: 0, days: {} };
+      var g = groups[c.employeeId];
+      g.count++; g.hours += Number(c.hours || 0); g.tasks[c.taskId] = 1;
+      if (c.status === 'done') g.done++;
+      g.days[c.date] = (g.days[c.date] || 0) + Number(c.hours || 0);
+    });
+    var days = [];
+    for (var i = 0; i < 7; i++) { var d = new Date(range.start + 'T12:00:00'); d.setDate(d.getDate() + i); days.push(DB.localISO(d)); }
+    var html = '<div class="page-head"><div><h2>工作汇总</h2><p>' + range.start + ' 至 ' + range.end + ' · 按每日任务打卡自动汇总，无需手动填写周报</p></div>' +
+      '<div class="head-actions"><button class="btn btn-outline" data-action="export-summary"><i class="fa-solid fa-file-csv"></i>导出 CSV</button>' +
+      '<button class="btn btn-primary" data-action="open-checkin-form"><i class="fa-solid fa-circle-check"></i>任务打卡</button></div></div>';
+    html += '<div class="card"><div class="toolbar"><select class="form-select" id="sumWeek">' + recentWeeks(12).map(function (w) { return '<option value="' + w + '"' + (w === week ? ' selected' : '') + '>' + esc(w) + '（' + DB.weekRange(w).start + ' 起）</option>'; }).join('') + '</select>' +
+      '<select class="form-select" id="sumEmp"><option value="">全部成员</option>' + activeEmps().map(function (e) { return '<option value="' + e.id + '"' + (emp === e.id ? ' selected' : '') + '>' + esc(e.name) + '</option>'; }).join('') + '</select></div>';
+    html += '<div class="card-body"><div class="grid kpi-grid" style="margin-bottom:4px">' +
+      kpiCard({ icon: 'fa-circle-check', bg: 'rgba(124,124,255,.16)', color: '#a5b4fc', trend: week, value: rows.length, label: '打卡次数', foot: '本周累计任务进展' }) +
+      kpiCard({ icon: 'fa-clock', bg: 'rgba(52,211,153,.14)', color: '#6ee7b7', trend: '共 ' + Object.keys(ids).length + ' 人', value: Math.round(totalHours * 10) / 10, label: '投入工时', foot: '按打卡工时自动相加' }) +
+      kpiCard({ icon: 'fa-list-check', bg: 'rgba(251,191,36,.14)', color: '#fcd34d', trend: '完成 ' + doneCount, value: Object.keys(ids).length, label: '参与成员', foot: '有打卡记录的成员' }) +
+      kpiCard({ icon: 'fa-chart-line', bg: 'rgba(167,139,250,.16)', color: '#c4b5fd', trend: '自动汇总', value: rows.length ? Math.round(doneCount / rows.length * 100) + '%' : '0%', label: '完成占比', foot: '完成状态打卡 / 全部打卡' }) +
+      '</div></div>';
+    html += '<div class="table-wrap"><table class="data-table"><thead><tr><th>成员</th><th>打卡次数</th><th>关联任务</th><th>总工时</th><th>完成率</th><th>每日分布</th><th class="text-right">操作</th></tr></thead><tbody>';
+    var gids = Object.keys(groups);
+    if (!gids.length) html += '<tr><td colspan="7"><div class="empty-state"><i class="fa-regular fa-calendar-check"></i><strong>本周暂无打卡数据</strong><p>成员打卡后这里会自动汇总</p></div></td></tr>';
+    gids.forEach(function (id) {
+      var g = groups[id];
+      var max = Math.max.apply(null, days.map(function (d) { return g.days[d] || 0; }).concat([1]));
+      var bars = days.map(function (d) { return '<span class="mini-bar" style="height:' + Math.max(3, Math.round((g.days[d] || 0) / max * 22)) + 'px" title="' + d + ' ' + (g.days[d] || 0) + 'h"></span>'; }).join('');
+      html += '<tr><td><div class="cell-person">' + avatar(id, 'sm') + '<div><strong>' + esc(empName(id)) + '</strong><small>' + esc((empById(id) || {}).position || '') + '</small></div></div></td>' +
+        '<td><strong>' + g.count + '</strong> 次</td><td>' + Object.keys(g.tasks).length + ' 项</td><td><strong>' + Math.round(g.hours * 10) / 10 + '</strong> h</td>' +
+        '<td>' + Math.round(g.done / g.count * 100) + '%</td><td><div class="mini-bars">' + bars + '</div></td>' +
+        '<td><div class="row-actions"><button class="icon-btn" data-action="view-summary-detail" data-id="' + id + '" title="查看明细"><i class="fa-regular fa-eye"></i></button></div></td></tr>';
+    });
+    html += '</tbody></table></div></div>';
+    return html;
+  }
+
   /* ---------- 任务看板 ---------- */
   var TASK_STATUS = { todo: '待办', doing: '进行中', done: '已完成' };
   var PRIO = { high: '高', medium: '中', low: '低' };
   var PRIO_COLOR = { high: '#fb7185', medium: '#fbbf24', low: '#34d399' };
   function viewTasks() {
-    var tasks = DB.list('tasks');
-    var html = '<div class="page-head"><div><h2>任务看板</h2><p>共 ' + tasks.length + ' 项任务，' + tasks.filter(function (t) { return t.status !== 'done'; }).length + ' 项待处理</p></div>' +
+    var tasks = DB.list('tasks'), checkins = DB.list('checkins');
+    var html = '<div class="page-head"><div><h2>任务看板</h2><p>共 ' + tasks.length + ' 项任务，' + tasks.filter(function (t) { return t.status !== 'done'; }).length + ' 项待处理 · 打卡会自动更新任务状态</p></div>' +
       '<div class="head-actions">' + (isAdmin() ? '<button class="btn btn-primary" data-action="open-task-form"><i class="fa-solid fa-plus"></i>新建任务</button>' : '') + '</div></div>';
-    html += '<div class="kanban">';
+    html += batchBar('tasks') + '<div class="kanban">';
     ['todo', 'doing', 'done'].forEach(function (st) {
       var list = tasks.filter(function (t) { return t.status === st; });
       html += '<div class="kanban-col"><div class="kanban-col-head"><span><i class="fa-solid ' + (st === 'todo' ? 'fa-inbox' : st === 'doing' ? 'fa-spinner' : 'fa-circle-check') + '" style="margin-right:7px;color:' + (st === 'todo' ? '#fbbf24' : st === 'doing' ? '#8b8bff' : '#34d399') + '"></i>' + TASK_STATUS[st] + '</span><span>' + list.length + ' 项</span></div>';
       list.forEach(function (t) {
         var overdue = t.status !== 'done' && t.dueDate && t.dueDate < DB.today();
-        html += '<div class="kanban-card"><h4>' + esc(t.title) + '</h4>' +
+        var tc = checkins.filter(function (c) { return c.taskId === t.id; });
+        var th = tc.reduce(function (a, c) { return a + Number(c.hours || 0); }, 0);
+        html += '<div class="kanban-card"><div style="display:flex;gap:8px;align-items:flex-start"><label style="margin-top:3px">' + batchBox('tasks', t.id) + '</label><h4 style="flex:1">' + esc(t.title) + '</h4></div>' +
           (t.description ? '<p>' + esc(t.description) + '</p>' : '') +
           '<div class="kanban-meta"><span class="badge ' + (PRIO[t.priority] === '高' ? 'red' : PRIO[t.priority] === '中' ? 'amber' : 'green') + '"><i class="prio-dot" style="background:' + PRIO_COLOR[t.priority] + '"></i>' + PRIO[t.priority] + '优先级</span>' +
+          '<span class="badge gray">' + esc(t.urgency || '中') + '急 / ' + esc(t.importance || '中') + '重</span></div>' +
+          '<div class="kanban-meta" style="margin-top:7px"><span class="small muted"><i class="fa-solid fa-circle-check"></i> ' + tc.length + ' 次打卡 · ' + Math.round(th * 10) / 10 + 'h</span>' +
           '<span class="small ' + (overdue ? 'text-danger' : 'muted') + '" style="' + (overdue ? 'color:#ef4444' : '') + '"><i class="fa-regular fa-calendar"></i> ' + fmtDate(t.dueDate) + '</span></div>' +
           '<div class="kanban-meta" style="margin-top:9px">' + avatar(t.assigneeId, 'sm') + '<span class="small muted">' + esc(empName(t.assigneeId)) + '</span></div>' +
           '<div class="kanban-actions">' +
+          '<button data-action="open-checkin-form" data-task="' + t.id + '"><i class="fa-solid fa-circle-check"></i> 打卡</button>' +
           (t.status !== 'todo' ? '<button data-action="task-move" data-id="' + t.id + '" data-dir="-1"><i class="fa-solid fa-arrow-left"></i> 退回</button>' : '') +
           (t.status !== 'done' ? '<button data-action="task-move" data-id="' + t.id + '" data-dir="1"><i class="fa-solid fa-arrow-right"></i> 推进</button>' : '') +
           (isAdmin() ? '<button data-action="edit-task" data-id="' + t.id + '"><i class="fa-solid fa-pen"></i> 编辑</button><button data-action="delete-task" data-id="' + t.id + '"><i class="fa-solid fa-trash"></i> 删除</button>' : '') +
@@ -507,7 +692,7 @@
   function openTaskForm(id) {
     if (!requireAdmin()) return;
     var t = id ? DB.find('tasks', id) : null;
-    var f = t || { title: '', description: '', assigneeId: (activeEmps()[0] || {}).id, priority: 'medium', status: 'todo', dueDate: DB.localISO(DB.dayOffset(5)) };
+    var f = t || { title: '', description: '', assigneeId: (activeEmps()[0] || {}).id, priority: 'medium', status: 'todo', dueDate: DB.localISO(DB.dayOffset(5)), urgency: '中', importance: '中', project: PROJECTS[0], category: CATEGORIES[0] };
     openModal(modalHead(t ? '编辑任务' : '新建任务', '任务将展示在团队看板中') +
       '<form id="taskForm"><div class="modal-body">' +
       '<div class="form-group"><label class="form-label">任务名称<span class="req">*</span></label><input class="form-input" name="title" value="' + esc(f.title) + '" required></div>' +
@@ -516,6 +701,10 @@
       '<div class="form-group"><label class="form-label">截止日期</label><input class="form-input" type="date" name="dueDate" value="' + esc(f.dueDate) + '"></div></div>' +
       '<div class="form-row"><div class="form-group"><label class="form-label">优先级</label><select class="form-select" name="priority" style="width:100%">' + Object.keys(PRIO).map(function (k) { return '<option value="' + k + '"' + (f.priority === k ? ' selected' : '') + '>' + PRIO[k] + '</option>'; }).join('') + '</select></div>' +
       '<div class="form-group"><label class="form-label">状态</label><select class="form-select" name="status" style="width:100%">' + Object.keys(TASK_STATUS).map(function (k) { return '<option value="' + k + '"' + (f.status === k ? ' selected' : '') + '>' + TASK_STATUS[k] + '</option>'; }).join('') + '</select></div></div>' +
+      '<div class="form-row"><div class="form-group"><label class="form-label">紧急程度</label><select class="form-select" name="urgency" style="width:100%">' + options(PRIO_LEVELS, f.urgency || '中') + '</select></div>' +
+      '<div class="form-group"><label class="form-label">重要程度</label><select class="form-select" name="importance" style="width:100%">' + options(PRIO_LEVELS, f.importance || '中') + '</select></div></div>' +
+      '<div class="form-row"><div class="form-group"><label class="form-label">所属项目</label><select class="form-select" name="project" style="width:100%">' + options(PROJECTS, f.project || PROJECTS[0]) + '</select></div>' +
+      '<div class="form-group"><label class="form-label">工作类型</label><select class="form-select" name="category" style="width:100%">' + options(CATEGORIES, f.category || CATEGORIES[0]) + '</select></div></div>' +
       '</div>' + modalFoot(t ? '保存修改' : '创建任务', 'taskForm') + '</form>');
   }
 
@@ -535,13 +724,14 @@
       '<button class="btn btn-primary" data-action="open-event-form"><i class="fa-solid fa-plus"></i>新建日程</button></div></div>';
     html += '<div class="card"><div class="card-head" style="padding-bottom:15px"><h3>' + y + ' 年 ' + m + ' 月</h3><span class="small muted">点击日期即可添加日程</span></div><div class="card-body">';
     html += '<div class="calendar-grid">' + ['周一', '周二', '周三', '周四', '周五', '周六', '周日'].map(function (d) { return '<div class="cal-weekday">' + d + '</div>'; }).join('');
-    var events = DB.list('events'), tasks = DB.list('tasks');
+    var events = DB.list('events'), tasks = DB.list('tasks'), checkins = DB.list('checkins');
     for (var i = 0; i < 42; i++) {
       var d = new Date(start); d.setDate(start.getDate() + i);
       var ds = DB.localISO(d);
       var other = d.getMonth() + 1 !== m;
       var dayEvents = events.filter(function (e) { return e.date === ds; });
       var dayTasks = tasks.filter(function (t) { return t.dueDate === ds && t.status !== 'done'; });
+      var dayCheckins = checkins.filter(function (c) { return c.date === ds; });
       html += '<div class="cal-cell ' + (other ? 'other' : '') + (ds === DB.today() ? ' today' : '') + '" data-action="add-event" data-date="' + ds + '">' +
         '<div class="cal-date"><span class="' + (ds === DB.today() ? 'cal-today-dot' : '') + '">' + d.getDate() + '</span>' + (isAdmin() ? '<i class="fa-solid fa-plus muted small" style="font-size:10px"></i>' : '') + '</div>';
       dayEvents.forEach(function (e) {
@@ -551,9 +741,25 @@
       dayTasks.forEach(function (t) {
         html += '<div class="cal-event" style="background:rgba(251,191,36,.16);color:#fcd34d" title="任务截止：' + esc(t.title) + '"><i class="fa-solid fa-list-check"></i> ' + esc(t.title) + '</div>';
       });
+      dayCheckins.slice(0, 3).forEach(function (c) {
+        var ct = DB.find('tasks', c.taskId);
+        html += '<div class="cal-event" style="background:rgba(34,211,238,.14);color:#67e8f9" title="任务打卡：' + esc(c.content) + '"><i class="fa-solid fa-circle-check"></i> ' + esc(empName(c.employeeId)) + ' · ' + esc(ct ? ct.title : '任务').slice(0, 8) + '</div>';
+      });
+      if (dayCheckins.length > 3) html += '<div class="small muted" style="font-size:9px;padding-left:4px">另有 ' + (dayCheckins.length - 3) + ' 条打卡</div>';
       html += '</div>';
     }
     html += '</div></div>';
+
+    var evRows = events.slice().sort(function (a, b) { return (a.date + a.time).localeCompare(b.date + b.time); });
+    html += '<div class="card" style="margin-top:18px"><div class="card-head"><div><h3>日程列表</h3><p>本月日程集中管理，支持批量删除</p></div></div>' +
+      batchBar('events') + '<div class="table-wrap"><table class="data-table"><thead><tr><th>' + batchAllBox('events', evRows.map(function (e) { return e.id; })) + '</th><th>日期</th><th>时间</th><th>日程</th><th>类型</th><th>备注</th><th class="text-right">操作</th></tr></thead><tbody>';
+    if (!evRows.length) html += '<tr><td colspan="7"><div class="empty-state"><i class="fa-regular fa-calendar"></i><strong>暂无日程</strong></div></td></tr>';
+    evRows.forEach(function (e) {
+      html += '<tr><td>' + batchBox('events', e.id) + '</td><td class="nowrap">' + fmtDate(e.date) + '</td><td class="nowrap">' + esc(e.time || '') + '</td>' +
+        '<td><strong>' + esc(e.title) + '</strong></td><td><span class="badge purple">' + esc(EVENT_TYPES[e.type] || '其他') + '</span></td><td class="small muted">' + esc(e.note || '') + '</td>' +
+        '<td><div class="row-actions">' + (isAdmin() ? '<button class="icon-btn" data-action="edit-event" data-id="' + e.id + '" title="编辑"><i class="fa-solid fa-pen"></i></button><button class="icon-btn danger" data-action="delete-event" data-id="' + e.id + '" title="删除"><i class="fa-solid fa-trash"></i></button>' : '') + '</div></td></tr>';
+    });
+    html += '</tbody></table></div></div>';
     return html;
   }
   function openEventForm(date, id) {
@@ -568,7 +774,9 @@
       '<div class="form-group"><label class="form-label">时间</label><input class="form-input" type="time" name="time" value="' + esc(f.time || '') + '"></div></div>' +
       '<div class="form-group"><label class="form-label">类型</label><select class="form-select" name="type" style="width:100%">' + Object.keys(types).map(function (k) { return '<option value="' + k + '"' + (f.type === k ? ' selected' : '') + '>' + types[k] + '</option>'; }).join('') + '</select></div>' +
       '<div class="form-group"><label class="form-label">备注</label><input class="form-input" name="note" value="' + esc(f.note || '') + '" placeholder="地点 / 说明"></div>' +
-      '</div>' + modalFoot(e ? '保存修改' : '添加', 'eventForm') + '</form>');
+      '</div><div class="modal-foot"><button class="btn btn-outline" data-action="close-modal">取消</button>' +
+      (isAdmin() && e ? '<button class="btn btn-danger" data-action="delete-event" data-id="' + e.id + '">删除日程</button>' : '') +
+      '<button class="btn btn-primary" type="submit" form="eventForm">' + (e ? '保存修改' : '添加') + '</button></div></form>');
   }
 
   /* ---------- 公告 ---------- */
@@ -576,13 +784,13 @@
     var anns = DB.list('announcements').slice().sort(function (a, b) { return (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || b.createdAt.localeCompare(a.createdAt); });
     var html = '<div class="page-head"><div><h2>公告通知</h2><p>部门信息发布与重要事项同步</p></div>' +
       '<div class="head-actions">' + (isAdmin() ? '<button class="btn btn-primary" data-action="open-ann-form"><i class="fa-solid fa-plus"></i>发布公告</button>' : '') + '</div></div>';
-    html += '<div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(320px,1fr))">';
+    html += batchBar('announcements') + '<div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(320px,1fr))">';
     anns.forEach(function (a) {
       html += '<div class="card" style="padding:20px">' +
-        '<div style="display:flex;align-items:center;gap:8px;margin-bottom:10px">' + (a.pinned ? '<span class="badge red"><i class="fa-solid fa-thumbtack"></i>置顶</span>' : '') + '<span class="small muted">' + fmtDate(a.createdAt) + '</span>' +
+        '<div style="display:flex;align-items:center;gap:8px;margin-bottom:10px">' + batchBox('announcements', a.id) + (a.pinned ? '<span class="badge red"><i class="fa-solid fa-thumbtack"></i>置顶</span>' : '') + '<span class="small muted">' + fmtDate(a.createdAt) + '</span>' +
         (isAdmin() ? '<span style="margin-left:auto;display:flex;gap:5px"><button class="icon-btn" data-action="edit-ann" data-id="' + a.id + '"><i class="fa-solid fa-pen"></i></button><button class="icon-btn danger" data-action="delete-ann" data-id="' + a.id + '"><i class="fa-solid fa-trash"></i></button></span>' : '') + '</div>' +
         '<h3 style="margin:0 0 8px;font-size:15px">' + esc(a.title) + '</h3>' +
-        '<div style="font-size:12.5px;color:#475569;white-space:pre-wrap">' + esc(a.content) + '</div>' +
+        '<div style="font-size:12.5px;color:var(--text);white-space:pre-wrap">' + esc(a.content) + '</div>' +
         '<div class="divider" style="margin:14px 0 10px"></div><div class="small muted"><i class="fa-regular fa-user"></i> ' + esc(a.author) + '</div></div>';
     });
     if (!anns.length) html += '<div class="card empty-state"><i class="fa-regular fa-bell"></i><strong>暂无公告</strong></div>';
@@ -609,20 +817,20 @@
     var html = '<div class="page-head"><div><h2>资料库</h2><p>共归档 ' + docs.length + ' 份文档与资料</p></div>' +
       '<div class="head-actions">' + (isAdmin() ? '<button class="btn btn-primary" data-action="open-doc-form"><i class="fa-solid fa-plus"></i>添加资料</button>' : '') + '</div></div>';
     html += '<div class="card"><div class="toolbar"><div class="search-box"><i class="fa-solid fa-magnifying-glass"></i><input id="docSearch" placeholder="搜索资料名称 / 描述" value="' + esc(state.docSearch || '') + '"></div>' +
-      '<select class="form-select" id="docCat">' + cats.map(function (c) { return '<option' + (state.docCat === c ? ' selected' : '') + '>' + esc(c) + '</option>'; }).join('') + '</select></div>';
+      '<select class="form-select" id="docCat">' + cats.map(function (c) { return '<option' + (state.docCat === c ? ' selected' : '') + '>' + esc(c) + '</option>'; }).join('') + '</select></div>' + batchBar('docs');
     var kw = (state.docSearch || '').toLowerCase();
     var rows = docs.filter(function (d) {
       if (state.docCat && state.docCat !== '全部' && d.category !== state.docCat) return false;
       if (kw && (d.title + d.desc + d.owner).toLowerCase().indexOf(kw) < 0) return false;
       return true;
     });
-    html += '<div class="table-wrap"><table class="data-table"><thead><tr><th>资料名称</th><th>分类</th><th>说明</th><th>维护人</th><th>更新日期</th>' + (isAdmin() ? '<th class="text-right">操作</th>' : '') + '</tr></thead><tbody>';
+    html += '<div class="table-wrap"><table class="data-table"><thead><tr><th>' + batchAllBox('docs', rows.map(function (d) { return d.id; })) + '</th><th>资料名称</th><th>分类</th><th>说明</th><th>维护人</th><th>更新日期</th>' + (isAdmin() ? '<th class="text-right">操作</th>' : '') + '</tr></thead><tbody>';
     rows.forEach(function (d) {
-      html += '<tr><td><strong>' + (d.url ? '<a href="' + esc(d.url) + '" target="_blank" rel="noopener">' : '') + esc(d.title) + (d.url ? ' <i class="fa-solid fa-arrow-up-right-from-square small"></i></a>' : '') + '</strong></td>' +
+      html += '<tr><td>' + batchBox('docs', d.id) + '</td><td><strong>' + (d.url ? '<a href="' + esc(d.url) + '" target="_blank" rel="noopener">' : '') + esc(d.title) + (d.url ? ' <i class="fa-solid fa-arrow-up-right-from-square small"></i></a>' : '') + '</strong></td>' +
         '<td><span class="badge blue">' + esc(d.category) + '</span></td><td class="small muted">' + esc(d.desc) + '</td><td class="nowrap">' + esc(d.owner) + '</td><td class="nowrap small muted">' + fmtDate(d.updatedAt) + '</td>' +
         (isAdmin() ? '<td><div class="row-actions"><button class="icon-btn" data-action="edit-doc" data-id="' + d.id + '"><i class="fa-solid fa-pen"></i></button><button class="icon-btn danger" data-action="delete-doc" data-id="' + d.id + '"><i class="fa-solid fa-trash"></i></button></div></td>' : '') + '</tr>';
     });
-    if (!rows.length) html += '<tr><td colspan="6"><div class="empty-state"><i class="fa-regular fa-folder-open"></i><strong>暂无资料</strong></div></td></tr>';
+    if (!rows.length) html += '<tr><td colspan="7"><div class="empty-state"><i class="fa-regular fa-folder-open"></i><strong>暂无资料</strong></div></td></tr>';
     html += '</tbody></table></div></div>';
     return html;
   }
@@ -642,7 +850,6 @@
   }
 
   /* ---------- 设置 ---------- */
-  var CACHE_KEYS = ['employees', 'reports', 'logs', 'tasks', 'announcements', 'events', 'docs'];
   function storageBytes() {
     var text = JSON.stringify(DB.state);
     try { return new Blob([text]).size; } catch (e) { return text.length; }
@@ -661,8 +868,23 @@
     DB.state.settings.lastBackupAt = nowStamp();
     DB.save();
   }
-  function clearCacheData() {
-    CACHE_KEYS.forEach(function (k) { DB.state[k] = []; });
+  // 只清空业务数据，员工档案与系统设置永久保留；mode=cloud 时同步清空云端
+  function clearBusiness(mode) {
+    var on = !!(window.CloudSync && CloudSync.isEnabled());
+    if (on) CloudSync.suspend();
+    BIZ_KEYS.forEach(function (k) { DB.state[k] = []; });
+    Object.keys(state.batchSel).forEach(function (k) { state.batchSel[k] = []; });
+    DB.save();
+    if (!on) return Promise.resolve();
+    CloudSync.resume();
+    return mode === 'cloud' ? CloudSync.push(true) : CloudSync.pull();
+  }
+  function resetBusinessDemo() {
+    var emps = JSON.parse(JSON.stringify(DB.list('employees')));
+    var settings = JSON.parse(JSON.stringify(DB.state.settings));
+    DB.reset();
+    DB.state.employees = emps;
+    DB.state.settings = settings;
     DB.save();
   }
   function viewSettings() {
@@ -709,11 +931,11 @@
       '<button class="btn btn-primary" data-action="export-data"><i class="fa-solid fa-download"></i>导出完整备份</button>' +
       '<button class="btn btn-outline" data-action="export-compact"><i class="fa-solid fa-file-zipper"></i>导出紧凑备份</button>' +
       '<button class="btn btn-outline" data-action="import-data"><i class="fa-solid fa-upload"></i>导入备份文件</button>' +
-      '<button class="btn btn-success" data-action="export-clear"><i class="fa-solid fa-broom"></i>导出并清理缓存</button>' +
-      '<button class="btn btn-outline" data-action="reset-data"><i class="fa-solid fa-rotate"></i>恢复演示数据</button>' +
-      '<button class="btn btn-danger" data-action="clear-data"><i class="fa-solid fa-trash"></i>仅清理缓存</button>' +
+      '<button class="btn btn-success" data-action="export-clear"><i class="fa-solid fa-broom"></i>导出并清空业务数据</button>' +
+      '<button class="btn btn-outline" data-action="reset-data"><i class="fa-solid fa-rotate"></i>恢复演示业务数据</button>' +
+      '<button class="btn btn-danger" data-action="clear-data"><i class="fa-solid fa-trash"></i>清空全部业务数据</button>' +
       '</div><div class="divider"></div>' +
-      '<p class="form-hint">说明：GitHub Pages 只托管本程序的静态页面，不保存任何业务数据，也不会占用你的仓库存储。这里的“缓存”指当前浏览器 localStorage 中的记录：点“导出并清理缓存”会先把数据下载到本机，再清空浏览器内的业务数据；云端已启用时会自动从云端恢复共享数据，否则可用“导入备份文件”恢复。</p>' +
+      '<p class="form-hint">说明：业务数据包括任务打卡、任务、公告、日程、资料（旧周报数据也会一并清理）；“清空全部业务数据”会同时清空云端共享数据，历史记录不会残留，但 <strong>不会删除员工档案和系统设置</strong>。如需删除员工，请到“员工档案”中手动删除。云端已启用时不要指望通过刷新恢复业务数据，请先导出备份。</p>' +
       '<input type="file" id="importFile" accept="application/json,.json" style="display:none"></div></div>';
     return html;
   }
@@ -737,8 +959,18 @@
       else openLogin();
       return;
     }
-    if (action === 'open-report-form') { openReportForm(); return; }
-    if (action === 'open-log-form') { openLogForm(); return; }
+    if (action === 'open-report-form') { openCheckinForm(); return; }
+    if (action === 'open-log-form') { openCheckinForm(); return; }
+    if (action === 'open-checkin-form') { openCheckinForm(null, el.dataset.task); return; }
+    if (action === 'edit-checkin') { openCheckinForm(id); return; }
+    if (action === 'delete-checkin') {
+      if (!requireAdmin()) return;
+      confirmAction('确定删除这条打卡记录吗？周汇总会自动重新计算。', function () { DB.remove('checkins', id); render(); toast('打卡已删除'); });
+      return;
+    }
+    if (action === 'view-summary-detail') { viewSummaryDetail(id, state.sumWeek || DB.currentWeek()); return; }
+    if (action === 'export-summary') { exportSummaryCSV(state.sumWeek || DB.currentWeek(), state.sumEmp || ''); return; }
+    if (action === 'clear-checkin-filter') { state.ckSearch = ''; state.ckEmp = ''; state.ckTask = ''; state.ckStatus = ''; render(); return; }
     if (action === 'open-task-form') { openTaskForm(); return; }
     if (action === 'open-emp-form') { openEmpForm(); return; }
     if (action === 'open-ann-form') { openAnnForm(); return; }
@@ -747,9 +979,11 @@
     if (action === 'edit-emp') { openEmpForm(id); return; }
     if (action === 'delete-emp') {
       if (!requireAdmin()) return;
-      confirmAction('删除员工将同时保留其历史周报与记录（显示为未知成员），确定继续？', function () {
+      var emp = empById(id);
+      confirmAction('确定删除员工「' + (emp ? emp.name : '') + '」吗？其历史周报、工作记录和任务会保留但显示为“未知成员”。注意：清理业务数据不会删除员工档案。', function () {
         DB.remove('employees', id); render(); toast('员工已删除');
-      }); return;
+      });
+      return;
     }
     if (action === 'view-report') { viewReport(id); return; }
     if (action === 'edit-report') { openReportForm(id); return; }
@@ -758,7 +992,7 @@
       confirmAction('确定删除这份周报吗？此操作不可撤销。', function () { DB.remove('reports', id); render(); toast('周报已删除'); });
       return;
     }
-    if (action === 'clear-report-filter') { state.repEmp = ''; state.repWeek = ''; state.repSearch = ''; render(); return; }
+    if (action === 'clear-report-filter') { state.repEmp = ''; state.repWeek = ''; state.repUrgency = ''; state.repImportance = ''; state.repSearch = ''; render(); return; }
     if (action === 'clear-log-filter') { state.logEmp = ''; state.logCat = ''; state.logSearch = ''; render(); return; }
     if (action === 'delete-log') {
       if (!requireAdmin()) return;
@@ -786,6 +1020,12 @@
       state.calMonth = DB.localISO(mv).slice(0, 7); render(); return;
     }
     if (action === 'cal-today') { state.calMonth = DB.today().slice(0, 7); render(); return; }
+    if (action === 'delete-event') {
+      if (!requireAdmin()) return;
+      closeModal();
+      confirmAction('确定删除这个日程吗？此操作不可撤销。', function () { DB.remove('events', id); render(); toast('日程已删除'); });
+      return;
+    }
     if (action === 'edit-ann') { openAnnForm(id); return; }
     if (action === 'delete-ann') {
       if (!requireAdmin()) return;
@@ -839,41 +1079,44 @@
     if (action === 'export-data') { downloadBackup(false); toast('完整备份已下载到本机'); render(); return; }
     if (action === 'export-compact') { downloadBackup(true); toast('紧凑备份已下载到本机'); render(); return; }
     if (action === 'export-clear') {
-      var cloudOn1 = !!(window.CloudSync && CloudSync.isEnabled());
-      confirmAction('将先把全部数据下载为紧凑备份文件，再清空浏览器中的业务数据（保留部门设置与备份时间）。' +
-        (cloudOn1 ? '云端已启用，清理后会自动从云端恢复共享数据。' : '') + ' 确定继续？', function () {
+      confirmAction('将先把当前数据下载为紧凑备份文件，再清空全部业务数据（周报、记录、任务、公告、日程、资料）并同步清空云端。员工档案与系统设置会保留。确定继续？', function () {
         downloadBackup(true);
-        if (cloudOn1) {
-          CloudSync.suspend(); clearCacheData(); CloudSync.resume();
-          CloudSync.pull().then(function () { render(); toast('备份已导出，本地缓存已清理并从云端恢复', 'info'); })
-            .catch(function (e) { render(); toast('缓存已清理，云端恢复失败：' + e.message, 'error'); });
-        } else {
-          clearCacheData(); render(); toast('备份已导出，本地缓存已清理', 'info');
-        }
+        clearBusiness('cloud').then(function () { render(); toast('备份已导出，业务数据已彻底清空', 'info'); })
+          .catch(function (e) { render(); toast('本地已清空，云端同步失败：' + e.message, 'error'); });
       });
       return;
     }
     if (action === 'import-data') { $('#importFile').click(); return; }
     if (action === 'reset-data') {
       var cloudOn2 = !!(window.CloudSync && CloudSync.isEnabled());
-      confirmAction('将清除当前所有数据并恢复为演示数据。' +
-        (cloudOn2 ? ' 注意：云端协同已启用，此操作会覆盖云端共享数据！' : '') + ' 确定继续？', function () {
-        DB.reset(); render(); toast('已恢复演示数据');
+      confirmAction('将把业务数据恢复为演示数据，保留现有员工档案与系统设置。' +
+        (cloudOn2 ? ' 注意：云端共享数据也会被覆盖！' : '') + ' 确定继续？', function () {
+        resetBusinessDemo();
+        if (window.CloudSync && CloudSync.isEnabled()) {
+          CloudSync.push(true).then(function () { render(); toast('演示业务数据已恢复并同步云端'); })
+            .catch(function (e) { render(); toast('已恢复，云端同步失败：' + e.message, 'error'); });
+        } else { render(); toast('演示业务数据已恢复'); }
       });
       return;
     }
     if (action === 'clear-data') {
-      var cloudOn3 = !!(window.CloudSync && CloudSync.isEnabled());
-      confirmAction('将直接清空浏览器中全部业务数据（不导出备份、保留设置）' +
-        (cloudOn3 ? '，随后自动从云端恢复共享数据' : '') + '，确定继续？', function () {
-        if (cloudOn3) {
-          CloudSync.suspend(); clearCacheData(); CloudSync.resume();
-          CloudSync.pull().then(function () { render(); toast('本地缓存已清理并从云端恢复', 'info'); })
-            .catch(function (e) { render(); toast('缓存已清理，云端恢复失败：' + e.message, 'error'); });
-        } else {
-          clearCacheData(); render(); toast('本地缓存已清理', 'info');
-        }
+      confirmAction('将清空全部业务数据（周报、记录、任务、公告、日程、资料）并同步清空云端，历史记录不会残留。员工档案与系统设置会保留。确定继续？', function () {
+        clearBusiness('cloud').then(function () { render(); toast('全部业务数据已清空', 'info'); })
+          .catch(function (e) { render(); toast('本地已清空，云端同步失败：' + e.message, 'error'); });
       }); return;
+    }
+    if (action === 'batch-clear') { state.batchSel[el.dataset.type] = []; render(); return; }
+    if (action === 'batch-delete') {
+      if (!requireAdmin()) return;
+      var bt = el.dataset.type;
+      var ids2 = state.batchSel[bt] || [];
+      if (!ids2.length) return;
+      confirmAction('确定删除选中的 ' + ids2.length + ' 条记录吗？此操作不可撤销。', function () {
+        ids2.forEach(function (bid) { DB.remove(bt, bid); });
+        state.batchSel[bt] = [];
+        render(); toast('已删除 ' + ids2.length + ' 条记录');
+      });
+      return;
     }
   });
 
@@ -905,6 +1148,7 @@
         employeeId: d.employeeId, week: d.week, project: d.project, category: d.category,
         hours: Number(d.hours) || 0, completed: d.completed.trim(), progress: d.progress.trim(),
         plan: d.plan.trim(), issues: d.issues.trim(), support: d.support.trim(),
+        urgency: d.urgency || '中', importance: d.importance || '中',
         status: d.status || 'submitted'
       };
       if (state.editingId) { DB.update('reports', state.editingId, repData); toast('周报已更新'); }
@@ -915,8 +1159,22 @@
       DB.add('logs', { employeeId: d.employeeId, date: d.date, project: d.project, category: d.category, content: d.content.trim(), hours: Number(d.hours) || 0, tags: [], createdAt: nowStamp() });
       closeModal(); render(); toast('工作记录已保存'); return;
     }
+    if (name === 'checkinForm') {
+      var ck = {
+        employeeId: d.employeeId, taskId: d.taskId, date: d.date,
+        hours: Number(d.hours) || 0, status: d.status || 'progress', content: d.content.trim()
+      };
+      var t = DB.find('tasks', ck.taskId);
+      if (t) {
+        if (ck.status === 'done') DB.update('tasks', t.id, { status: 'done' });
+        else if (t.status === 'todo') DB.update('tasks', t.id, { status: 'doing' });
+      }
+      if (state.editingId) { DB.update('checkins', state.editingId, ck); toast('打卡已更新'); }
+      else { ck.createdAt = nowStamp(); DB.add('checkins', ck); toast('打卡成功，已计入周汇总'); }
+      state.editingId = null; closeModal(); render(); return;
+    }
     if (name === 'taskForm') {
-      var taskData = { title: d.title.trim(), description: d.description.trim(), assigneeId: d.assigneeId, priority: d.priority, status: d.status, dueDate: d.dueDate };
+      var taskData = { title: d.title.trim(), description: d.description.trim(), assigneeId: d.assigneeId, priority: d.priority, status: d.status, dueDate: d.dueDate, urgency: d.urgency || '中', importance: d.importance || '中', project: d.project || PROJECTS[0], category: d.category || CATEGORIES[0] };
       if (state.editingId) { DB.update('tasks', state.editingId, taskData); toast('任务已更新'); }
       else { taskData.createdAt = nowStamp(); DB.add('tasks', taskData); toast('任务已创建'); }
       state.editingId = null; closeModal(); render(); return;
@@ -959,7 +1217,7 @@
     var el = e.target.closest('[data-action]');
     if (!el) return;
     var a = el.dataset.action;
-    if (['edit-emp', 'edit-report', 'edit-task', 'edit-ann', 'edit-doc'].indexOf(a) >= 0 ||
+    if (['edit-emp', 'edit-report', 'edit-task', 'edit-ann', 'edit-doc', 'edit-checkin'].indexOf(a) >= 0 ||
         (a === 'edit-event')) state.editingId = el.dataset.id;
   }, true);
 
@@ -967,15 +1225,35 @@
     var id = e.target.id;
     if (!id) return;
     if (id === 'repSearch') { state.repSearch = e.target.value; refreshRowsOnly('reports'); }
-    if (id === 'logSearch') { state.logSearch = e.target.value; refreshRowsOnly('logs'); }
+    if (id === 'ckSearch') { state.ckSearch = e.target.value; refreshRowsOnly('checkins'); }
     if (id === 'docSearch') { state.docSearch = e.target.value; refreshRowsOnly('docs'); }
   });
   document.addEventListener('change', function (e) {
+    var t = e.target;
+    if (t.classList && t.classList.contains('batch-check')) {
+      var bt = t.dataset.batch, bid = t.dataset.id;
+      var sel = (state.batchSel[bt] || []).slice();
+      if (t.checked && sel.indexOf(bid) < 0) sel.push(bid);
+      if (!t.checked) sel = sel.filter(function (x) { return x !== bid; });
+      state.batchSel[bt] = sel; render(); return;
+    }
+    if (t.classList && t.classList.contains('batch-all')) {
+      var bt2 = t.dataset.batchAll;
+      var nodes = document.querySelectorAll('.batch-check[data-batch="' + bt2 + '"]');
+      var ids = Array.prototype.map.call(nodes, function (x) { return x.dataset.id; });
+      state.batchSel[bt2] = t.checked ? ids : [];
+      render(); return;
+    }
     var id = e.target.id;
     if (id === 'repEmp') { state.repEmp = e.target.value; render(); }
     if (id === 'repWeek') { state.repWeek = e.target.value; render(); }
-    if (id === 'logEmp') { state.logEmp = e.target.value; render(); }
-    if (id === 'logCat') { state.logCat = e.target.value; render(); }
+    if (id === 'repUrgency') { state.repUrgency = e.target.value; render(); }
+    if (id === 'repImportance') { state.repImportance = e.target.value; render(); }
+    if (id === 'ckEmp') { state.ckEmp = e.target.value; render(); }
+    if (id === 'ckTask') { state.ckTask = e.target.value; render(); }
+    if (id === 'ckStatus') { state.ckStatus = e.target.value; render(); }
+    if (id === 'sumWeek') { state.sumWeek = e.target.value; render(); }
+    if (id === 'sumEmp') { state.sumEmp = e.target.value; render(); }
     if (id === 'docCat') { state.docCat = e.target.value; render(); }
     if (id === 'importFile') {
       var file = e.target.files && e.target.files[0];
@@ -992,7 +1270,7 @@
   function refreshRowsOnly(view) {
     // 搜索输入时仅刷新表格区域，避免输入框失焦
     var tmp = document.createElement('div');
-    tmp.innerHTML = view === 'reports' ? viewReports() : view === 'logs' ? viewLogs() : viewDocs();
+    tmp.innerHTML = view === 'reports' ? viewReports() : view === 'checkins' ? viewCheckins() : viewDocs();
     var keep = document.activeElement && document.activeElement.id;
     var focusPos = document.activeElement && document.activeElement.selectionStart;
     $('#view').innerHTML = tmp.innerHTML;
