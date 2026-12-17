@@ -5,11 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="description" content="产品设计部数字工作台 - 员工档案、每日任务打卡、按周工作汇总与 BI 可视化看板" />
   <title>产品设计部 · 数字工作台</title>
+  <script>(function () { try { var t = localStorage.getItem('product_design_theme_v1') || 'dark'; document.documentElement.setAttribute('data-theme', t === 'light' ? 'light' : 'dark'); } catch (e) {} })();</script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css" />
-  <link rel="stylesheet" href="css/style.css?v=8" />
+  <link rel="stylesheet" href="css/style.css?v=12" />
 </head>
 <body>
   <div class="app-shell">
@@ -65,6 +66,7 @@
         <div class="topbar-right">
           <div class="cloud-chip" id="cloudChip"><i class="fa-solid fa-cloud"></i><span id="cloudChipText">本地模式</span></div>
           <div class="today-chip"><i class="fa-regular fa-calendar"></i><span id="todayText"></span></div>
+          <button class="icon-btn theme-btn" id="themeToggle" data-action="toggle-theme" aria-label="切换主题" title="切换明暗主题"><i class="fa-solid fa-sun"></i></button>
           <button class="btn btn-primary btn-sm" data-action="open-checkin-form"><i class="fa-solid fa-circle-check"></i>任务打卡</button>
           <button class="admin-btn" id="adminBtn" data-action="admin-toggle"><i class="fa-solid fa-user-shield"></i><span id="adminBtnText">管理员登录</span></button>
         </div>
@@ -78,9 +80,9 @@
   <div id="toastRoot" class="toast-root"></div>
 
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
-  <script src="js/data.js?v=8"></script>
-  <script src="js/cloud-config.js?v=8"></script>
-  <script src="js/cloud.js?v=8"></script>
-  <script src="js/app.js?v=8"></script>
+  <script src="js/data.js?v=12"></script>
+  <script src="js/cloud-config.js?v=12"></script>
+  <script src="js/cloud.js?v=12"></script>
+  <script src="js/app.js?v=12"></script>
 </body>
 </html>

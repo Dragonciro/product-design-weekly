@@ -6,6 +6,8 @@
   var DEVICE_KEY = 'product_design_device_v1';
   var lastStamp = 0;
   var dirty = false;
+  var freshSeed = false;
+  var saveCount = 0;
   var deviceId = loadDeviceId();
 
   function loadDeviceId() {
@@ -33,8 +35,10 @@
   }
   function tsOf(x) {
     if (!x || typeof x !== 'object') return 0;
-    var t = Number(x._ts);
-    if (t) return t;
+    if (x._ts !== undefined && x._ts !== null && x._ts !== '') {
+      var n = Number(x._ts);
+      if (!isNaN(n)) return n;
+    }
     var s = x.updatedAt || x.createdAt || '';
     var p = s ? Date.parse(s) : 0;
     return p || 0;
@@ -102,6 +106,14 @@
   }
   function uid(prefix) {
     return (prefix || 'id') + '_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  }
+  function plainObj(x) { return !!x && typeof x === 'object' && !Array.isArray(x); }
+  function splitLines(text) {
+    return String(text == null ? '' : text).split(/[\n,，]/).map(function (x) { return x.trim(); }).filter(Boolean);
+  }
+  // 记录 id 会直接进入 HTML 属性，统一收敛为安全字符，避免导入/云端数据造成注入
+  function safeId(v) {
+    return String(v == null ? '' : v).replace(/["'<>&\s`]/g, '_').slice(0, 120);
   }
 
   function seed() {
@@ -305,11 +317,55 @@
     obj.settings.checkinsMigratedFromReports = true;
   }
   function normalize(obj) {
-    if (!obj.settings || typeof obj.settings !== 'object') obj.settings = {};
-    if (!obj.tombstones || typeof obj.tombstones !== 'object' || Array.isArray(obj.tombstones)) obj.tombstones = {};
-    COLLECTIONS.forEach(function (k) { if (!Array.isArray(obj[k])) obj[k] = []; });
+    if (!plainObj(obj)) obj = {};
+    if (!plainObj(obj.settings)) obj.settings = {};
+    if (!plainObj(obj.tombstones)) obj.tombstones = {};
+    COLLECTIONS.forEach(function (k) {
+      if (!Array.isArray(obj[k])) obj[k] = [];
+      obj[k] = obj[k]
+        .filter(function (x) { return plainObj(x) && x.id !== undefined && x.id !== null && x.id !== ''; })
+        .map(function (x) { x.id = safeId(x.id); return x; });
+    });
+    var tombs = {};
+    Object.keys(obj.tombstones).forEach(function (k) {
+      var t = obj.tombstones[k];
+      if (!plainObj(t) || t.id === undefined || t.id === null || t.id === '') return;
+      var coll = String(t.collection || String(k).split(':')[0]);
+      t.id = safeId(t.id);
+      t.collection = coll;
+      tombs[coll + ':' + t.id] = t;
+    });
+    obj.tombstones = tombs;
+    obj.employees.forEach(function (e) {
+      if (!Array.isArray(e.skills)) e.skills = e.skills ? splitLines(e.skills) : [];
+      if (!e.name) e.name = '未命名成员';
+      if (!e.status) e.status = 'active';
+      if (!e.color) e.color = '#7c7cff';
+    });
+    obj.announcements.forEach(function (a) { if (typeof a.createdAt !== 'string') a.createdAt = ''; });
+    obj.events.forEach(function (e) { if (typeof e.createdAt !== 'string') e.createdAt = ''; });
+    obj.docs.forEach(function (d) { if (typeof d.updatedAt !== 'string') d.updatedAt = ''; });
+    ['projects', 'taskTypes'].forEach(function (k) {
+      var v = obj.settings[k];
+      if (typeof v === 'string') obj.settings[k] = splitLines(v);
+      else if (Array.isArray(v)) obj.settings[k] = v.map(function (x) { return String(x); }).filter(Boolean);
+      else delete obj.settings[k];
+    });
+    if (typeof obj.settings.adminPassword !== 'string' || !obj.settings.adminPassword) obj.settings.adminPassword = '1594597';
     migrateReportsToCheckins(obj);
     return obj;
+  }
+  // 为“本次替换中被移除”的旧记录补墓碑，避免其他设备把旧数据同步回来
+  function tombstoneMissing(prev, next, skip) {
+    COLLECTIONS.forEach(function (name) {
+      if (skip && skip.indexOf(name) >= 0) return;
+      var keep = {};
+      (next[name] || []).forEach(function (x) { if (x && x.id) keep[x.id] = 1; });
+      (prev[name] || []).forEach(function (x) {
+        if (!x || !x.id || keep[x.id]) return;
+        state.tombstones[name + ':' + x.id] = { id: x.id, collection: name, _ts: nextStamp(), _device: deviceId, _deleted: true };
+      });
+    });
   }
 
   function load() {
@@ -320,7 +376,14 @@
         if (parsed && parsed.employees && parsed.settings) return normalize(parsed);
       }
     } catch (e) { console.warn('读取本地数据失败，将使用演示数据', e); }
+    // 首次使用：生成演示种子并打上 seed 标记，便于与云端真实数据区分
     var fresh = normalize(seed());
+    COLLECTIONS.forEach(function (k) {
+      fresh[k].forEach(function (x) { x._ts = 0; x._device = 'seed'; });
+    });
+    fresh.settings._ts = 0;
+    fresh.settings._device = 'seed';
+    freshSeed = true;
     try { localStorage.setItem(KEY, JSON.stringify(fresh)); } catch (e) {}
     return fresh;
   }
@@ -368,6 +431,8 @@
     save: function (opts) {
       try { localStorage.setItem(KEY, JSON.stringify(state)); }
       catch (e) { console.error('保存失败', e); throw e; }
+      freshSeed = false;
+      saveCount++;
       var silent = !!(opts && opts.silent);
       if (!silent) dirty = true;
       if (!silent && global.CloudSync && global.CloudSync.isEnabled && global.CloudSync.isEnabled() &&
@@ -377,13 +442,29 @@
     },
     markSynced: function () { dirty = false; },
     isDirty: function () { return dirty; },
+    isFreshSeed: function () { return freshSeed; },
+    saveSeq: function () { return saveCount; },
+    // 丢弃本地演示种子（未改动过的 seed 记录），避免首次同步把演示数据混进云端
+    dropSeedRecords: function () {
+      var removed = 0;
+      COLLECTIONS.forEach(function (k) {
+        var list = state[k] || [];
+        var kept = list.filter(function (x) { return deviceOf(x) !== 'seed'; });
+        removed += list.length - kept.length;
+        state[k] = kept;
+      });
+      if (deviceOf(state.settings) === 'seed') { state.settings._ts = 0; state.settings._device = ''; }
+      freshSeed = false;
+      try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {}
+      return removed;
+    },
     device: function () { return deviceId; },
     deviceLabel: function (id) { return String(id || deviceId).replace(/^dev_/, '').slice(0, 6).toUpperCase(); },
     devices: function () {
       var map = {};
       function add(x) {
         var id = deviceOf(x);
-        if (!id) return;
+        if (!id || id === 'seed') return;
         var ts = tsOf(x);
         if (!map[id] || ts > map[id].lastTs) {
           map[id] = { id: id, label: DB.deviceLabel(id), lastTs: ts, lastAt: ts ? new Date(ts).toLocaleString('zh-CN') : '' };
@@ -428,10 +509,13 @@
       this.save();
     },
     reset: function () {
+      var prev = clone(state);
+      var prevTombstones = clone(state.tombstones || {});
       state = normalize(seed());
+      state.tombstones = prevTombstones;
       COLLECTIONS.forEach(function (k) { state[k].forEach(stamp); });
-      state.tombstones = {};
       stamp(state.settings);
+      tombstoneMissing(prev, state, ['employees']);
       this.save();
       return state;
     },
@@ -439,7 +523,18 @@
     importJSON: function (text) {
       var obj = JSON.parse(text);
       if (!obj || !Array.isArray(obj.employees) || !obj.settings) throw new Error('数据格式不正确');
+      var prev = clone(state);
+      var incoming = plainObj(obj.tombstones) ? clone(obj.tombstones) : {};
+      var tombs = clone(state.tombstones || {});
+      Object.keys(incoming).forEach(function (k) {
+        var r = incoming[k];
+        if (!r) return;
+        var l = tombs[k];
+        tombs[k] = wins(r, l) ? clone(r) : l;
+      });
+      obj.tombstones = tombs;
       state = normalize(obj);
+      tombstoneMissing(prev, state);
       COLLECTIONS.forEach(function (k) { state[k].forEach(stamp); });
       stamp(state.settings);
       this.save();

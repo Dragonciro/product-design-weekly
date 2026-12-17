@@ -63,6 +63,7 @@
   }
 
   async function postState(expectedUpdatedAt) {
+    var seqBefore = global.DB && global.DB.saveSeq ? global.DB.saveSeq() : 0;
     var body = { id: 'main', payload: global.DB.state, updated_at: new Date().toISOString() };
     var res, text;
     if (expectedUpdatedAt) {
@@ -88,7 +89,8 @@
     }
     cfg.lastSync = body.updated_at;
     save();
-    if (global.DB && global.DB.markSynced) global.DB.markSynced();
+    // 推送期间本地若又产生新改动，保持 dirty，等待下一轮推送，避免改动被误清
+    if (global.DB && global.DB.markSynced && global.DB.saveSeq && global.DB.saveSeq() === seqBefore) global.DB.markSynced();
     lastError = '';
     return { ok: true, updatedAt: cfg.lastSync };
   }
@@ -105,6 +107,11 @@
         if (!remote || !remote.payload) {
           var created = await postState(null);
           return { ok: true, created: true, updatedAt: created.updatedAt };
+        }
+        // 新设备首次打开时本地只有演示种子：丢弃种子数据，改以云端真实数据为准，
+        // 避免把演示数据混进共享数据（其他设备同理，不会被覆盖）
+        if (global.DB && global.DB.isFreshSeed && global.DB.isFreshSeed() && global.DB.dropSeedRecords) {
+          global.DB.dropSeedRecords();
         }
 
         var mergeResult = global.DB.mergeJSON(JSON.stringify(remote.payload));
@@ -151,14 +158,24 @@
     return { ok: true, msg: '连接成功，数据表可访问' };
   }
 
-  function schedulePush() {
+  var retryDelay = 800;
+  var MAX_RETRY_DELAY = 30000;
+  function schedulePush(delay) {
     if (!ready() || suspended) return;
-    pending = true;
     clearTimeout(timer);
+    pending = true;
+    var wait = typeof delay === 'number' ? delay : retryDelay;
     timer = setTimeout(function () {
       timer = null;
-      syncOnce(false).catch(function (e) { if (global.console) console.warn('云端同步失败：', e); });
-    }, 700);
+      pending = false;
+      syncOnce(false).then(function (r) {
+        if (r && r.ok) { retryDelay = 800; return; }
+        if (global.DB && global.DB.isDirty && global.DB.isDirty()) {
+          retryDelay = Math.min(retryDelay * 2, MAX_RETRY_DELAY);
+          schedulePush(retryDelay);
+        }
+      }).catch(function (e) { if (global.console) console.warn('云端同步失败：', e); });
+    }, wait);
   }
 
   function configure(patch) { Object.keys(patch).forEach(function (k) { cfg[k] = patch[k]; }); configSource = 'browser'; save(); }
