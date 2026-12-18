@@ -14,7 +14,7 @@
     settings: ['数据与设置', '备份导入、管理员设置']
   };
 
-  var state = { view: 'dashboard', modal: null, confirmCb: null, calMonth: null, batchSel: {}, taskEmp: '', visWeek: '', panelEmp: '' };
+  var state = { view: 'dashboard', modal: null, confirmCb: null, calMonth: null, batchSel: {}, taskEmp: '', visWeek: '', panelEmp: '', ckRange: 'week', taskRange: 'undone', ckTaskRange: 'week', ckTaskKw: '', taskDoneOpen: false };
   var maskArmed = false;
   var PRIO_LEVELS = ['高', '中', '低'];
   var CHECKIN_STATUS = { progress: '推进中', done: '已完成', blocked: '受阻' };
@@ -900,13 +900,101 @@
   }
 
   /* ---------- 任务打卡 ---------- */
-  function taskOptions(selected) {
-    var html = '<option value="">请选择关联任务</option>';
-    DB.list('tasks').forEach(function (t) {
-      html += '<option value="' + t.id + '"' + (t.id === selected ? ' selected' : '') + '>' +
-        esc(t.title) + ' · ' + esc(empName(t.assigneeId)) + '</option>';
+  /* 任务范围：打卡只关联未完成任务；任务变多后按周期/关键词收敛，避免下拉越堆越长 */
+  var TASK_RANGE = {
+    week: '本周未完成',
+    month: '本月未完成',
+    undone: '全部未完成',
+    all: '全部任务'
+  };
+  // 取出任务在某个范围口径下的子集
+  function tasksInRange(range, kw) {
+    var undone = DB.list('tasks').filter(function (t) { return t.status !== 'done'; });
+    var list = undone;
+    if (range === 'week' || range === 'month') {
+      var r = range === 'week'
+        ? DB.weekRange(DB.currentWeek())
+        : { start: DB.localISO(new Date(new Date().getFullYear(), new Date().getMonth(), 1)), end: DB.localISO(new Date(new Date().getFullYear(), new Date().getMonth() + 1, 0)) };
+      list = undone.filter(function (t) {
+        if (!t.dueDate) return false;
+        return t.dueDate >= r.start && t.dueDate <= r.end;
+      });
+    } else if (range === 'all') {
+      list = DB.list('tasks');
+    }
+    var q = (kw || '').trim().toLowerCase();
+    if (q) {
+      list = list.filter(function (t) {
+        return (t.title + ' ' + (t.description || '') + ' ' + empName(t.assigneeId)).toLowerCase().indexOf(q) >= 0;
+      });
+    }
+    // 逾期的排前面，其余按截止日期、标题排序
+    var today = DB.today();
+    return list.slice().sort(function (a, b) {
+      var ao = a.status !== 'done' && a.dueDate && a.dueDate < today ? 0 : 1;
+      var bo = b.status !== 'done' && b.dueDate && b.dueDate < today ? 0 : 1;
+      if (ao !== bo) return ao - bo;
+      var ad = a.dueDate || '9999-12-31', bd = b.dueDate || '9999-12-31';
+      if (ad !== bd) return ad < bd ? -1 : 1;
+      return String(a.title || '').localeCompare(String(b.title || ''));
     });
+  }
+  // 任务选择器：范围下拉 + 搜索框 + 卡片列表（原生 select 装不下几十上百个任务）
+  function taskPickerHtml(selected) {
+    var range = state.ckTaskRange || 'week';
+    var kw = state.ckTaskKw || '';
+    var html = '<div class="task-picker">';
+    html += '<div class="task-picker-bar">';
+    html += '<select class="form-select" id="ckTaskRange" style="width:auto">' +
+      Object.keys(TASK_RANGE).map(function (k) {
+        return '<option value="' + k + '"' + (k === range ? ' selected' : '') + '>' + TASK_RANGE[k] + '</option>';
+      }).join('') + '</select>';
+    html += '<div class="search-box" style="max-width:none"><i class="fa-solid fa-magnifying-glass"></i>' +
+      '<input id="ckTaskKw" placeholder="搜索任务名称 / 负责人" value="' + esc(kw) + '" autocomplete="off"></div>';
+    html += '</div>';
+    html += '<div class="task-picker-list" id="ckTaskList">' + taskListHtml(selected) + '</div>';
+    html += '<input type="hidden" name="taskId" id="ckTaskId" value="' + esc(selected || '') + '">';
+    html += '<p class="form-hint">默认显示本周未完成的任务；已完成任务不再出现在打卡选项里。</p>';
+    html += '</div>';
     return html;
+  }
+  // 任务列表内容（只重绘这一块，不动搜索框，避免连续输入被打断）
+  function taskListHtml(selected) {
+    var range = state.ckTaskRange || 'week';
+    var list = tasksInRange(range, state.ckTaskKw || '');
+    var sel = selected || '';
+    // 当前已选任务始终留在列表里：编辑历史打卡、或切换范围后不至于“选丢了”
+    if (sel) {
+      var cur = DB.find('tasks', sel);
+      if (cur && !list.some(function (t) { return t.id === sel; })) {
+        list = [cur].concat(list);
+      }
+    }
+    if (!list.length) {
+      return '<div class="small muted" style="padding:14px;text-align:center">没有符合条件的任务，可切换范围或清空搜索词</div>';
+    }
+    var html = '';
+    list.slice(0, 200).forEach(function (t) {
+      var done = t.status === 'done';
+      var overdue = !done && t.dueDate && t.dueDate < DB.today();
+      html += '<button type="button" class="task-pick-item' + (t.id === sel ? ' active' : '') + '" data-task="' + esc(t.id) + '">' +
+        '<span class="task-pick-main"><span class="task-pick-title">' + esc(t.title) + '</span>' +
+        '<span class="small muted">' + esc(empName(t.assigneeId)) + (t.dueDate ? ' · 截止 ' + esc(fmtDate(t.dueDate)) : '') + '</span></span>' +
+        '<span class="task-pick-tags">' +
+        (done ? '<span class="badge gray">已完成</span>' : '<span class="badge ' + (t.status === 'doing' ? 'blue' : 'amber') + '">' + (t.status === 'doing' ? '进行中' : '待办') + '</span>') +
+        (overdue ? '<span class="badge red">已逾期</span>' : '') +
+        (t.id === sel ? '<span class="badge green"><i class="fa-solid fa-check"></i> 已选</span>' : '') +
+        '</span></button>';
+    });
+    if (list.length > 200) html += '<div class="small muted" style="padding:10px;text-align:center">共 ' + list.length + ' 项，仅显示前 200 项，请缩小范围或搜索</div>';
+    return html;
+  }
+  // 刷新任务列表（切换范围 / 输入搜索词 / 选中任务时）
+  function refreshTaskPicker() {
+    var listEl = document.getElementById('ckTaskList');
+    if (!listEl) return;
+    var sel = (document.getElementById('ckTaskId') || {}).value || '';
+    listEl.innerHTML = taskListHtml(sel);
   }
   function openCheckinForm(id, taskId) {
     state.editingId = id || null;
@@ -914,16 +1002,23 @@
     if (!activeEmps().length) { toast('请先添加员工档案', 'error'); return; }
     if (!DB.list('tasks').length) { toast('请先在任务看板创建任务', 'error'); return; }
     var task = taskId ? DB.find('tasks', taskId) : null;
+    // 新建时默认选本周第一个未完成任务；本轮没有就退回全部未完成
+    if (!c && !task) {
+      var weekList = tasksInRange('week', '');
+      if (!weekList.length) weekList = tasksInRange('undone', '');
+      if (weekList.length) task = weekList[0];
+    }
     var f = c ? JSON.parse(JSON.stringify(c)) : {
       employeeId: task ? task.assigneeId : activeEmps()[0].id,
-      taskId: taskId || DB.list('tasks')[0].id,
+      taskId: task ? task.id : '',
       date: DB.today(), hours: 2, status: 'progress', content: ''
     };
+    // 草稿里可能存着上次的任务，若该任务已不在未完成列表里，允许恢复
     var restored = restoreDraft('checkinForm', id, f);
-    openModal(modalHead(c ? '编辑打卡' : '任务打卡', c ? '修改本次任务进展，汇总会自动更新' : '选择任务，随时记录进展') +
+    openModal(modalHead(c ? '编辑打卡' : '任务打卡', c ? '修改本次任务进展，汇总会自动更新' : '只列未完成的任务，默认本周') +
       '<form id="checkinForm"><div class="modal-body">' +
-      '<div class="form-row"><div class="form-group"><label class="form-label">打卡人<span class="req">*</span></label><select class="form-select" name="employeeId" style="width:100%" required>' + empOptions(f.employeeId) + '</select></div>' +
-      '<div class="form-group"><label class="form-label">关联任务<span class="req">*</span></label><select class="form-select" name="taskId" style="width:100%" required>' + taskOptions(f.taskId) + '</select></div></div>' +
+      '<div class="form-group"><label class="form-label">打卡人<span class="req">*</span></label><select class="form-select" name="employeeId" style="width:100%" required>' + empOptions(f.employeeId) + '</select></div>' +
+      '<div class="form-group"><label class="form-label">关联任务<span class="req">*</span></label>' + taskPickerHtml(f.taskId) + '</div>' +
       '<div class="form-row"><div class="form-group"><label class="form-label">日期<span class="req">*</span></label><input class="form-input" type="date" name="date" value="' + esc(f.date) + '" required></div>' +
       '<div class="form-group"><label class="form-label">投入工时</label><input class="form-input" type="number" name="hours" min="0" max="24" step="0.5" value="' + esc(f.hours) + '"></div></div>' +
       '<div class="form-group"><label class="form-label">进展状态</label><select class="form-select" name="status" style="width:100%">' +
@@ -937,20 +1032,42 @@
   function viewCheckins() {
     var list = DB.list('checkins');
     var kw = (state.ckSearch || '').toLowerCase();
+    // 时间范围：打卡记录会越积越多，默认只看本周
+    var ckRange = state.ckRange == null ? 'week' : state.ckRange;
+    var rStart = '', rEnd = '';
+    if (ckRange === 'week') { var rw = DB.weekRange(DB.currentWeek()); rStart = rw.start; rEnd = rw.end; }
+    else if (ckRange === 'month') {
+      var now = new Date();
+      rStart = DB.localISO(new Date(now.getFullYear(), now.getMonth(), 1));
+      rEnd = DB.localISO(new Date(now.getFullYear(), now.getMonth() + 1, 0));
+    }
     var rows = list.filter(function (c) {
       if (state.ckEmp && c.employeeId !== state.ckEmp) return false;
       if (state.ckTask && c.taskId !== state.ckTask) return false;
       if (state.ckStatus && c.status !== state.ckStatus) return false;
+      if (rStart && (c.date < rStart || c.date > rEnd)) return false;
       if (kw && (c.content + empName(c.employeeId) + (DB.find('tasks', c.taskId) || {}).title).toLowerCase().indexOf(kw) < 0) return false;
       return true;
     }).sort(function (a, b) { return (b.date + b.createdAt).localeCompare(a.date + a.createdAt); }).slice(0, 120);
+    // 任务下拉只列真正有打卡记录的任务，任务再多也不会把这里撑长
+    var usedTaskIds = {};
+    list.forEach(function (c) { if (c.taskId) usedTaskIds[c.taskId] = 1; });
+    var usedTasks = DB.list('tasks').filter(function (t) { return usedTaskIds[t.id]; })
+      .sort(function (a, b) {
+        var la = list.filter(function (c) { return c.taskId === a.id; }).length;
+        var lb = list.filter(function (c) { return c.taskId === b.id; }).length;
+        return lb - la;
+      });
     var todayCount = list.filter(function (c) { return c.date === DB.today(); }).length;
     var html = '<div class="page-head"><div><h2>任务打卡</h2><p>今日已打卡 ' + todayCount + ' 次 · 累计 ' + list.length + ' 条任务进展</p></div>' +
       '<div class="head-actions"><button class="btn btn-primary" data-action="open-checkin-form"><i class="fa-solid fa-circle-check"></i>立即打卡</button></div></div>';
     html += '<div class="card"><div class="toolbar">' +
       '<div class="search-box"><i class="fa-solid fa-magnifying-glass"></i><input id="ckSearch" placeholder="搜索员工 / 任务 / 内容" value="' + esc(state.ckSearch || '') + '"></div>' +
+      '<select class="form-select" id="ckRange"><option value="">全部时间</option>' +
+      '<option value="week"' + (ckRange === 'week' ? ' selected' : '') + '>本周</option>' +
+      '<option value="month"' + (ckRange === 'month' ? ' selected' : '') + '>本月</option></select>' +
       '<select class="form-select" id="ckEmp"><option value="">全部成员</option>' + activeEmps().map(function (e) { return '<option value="' + e.id + '"' + (state.ckEmp === e.id ? ' selected' : '') + '>' + esc(e.name) + '</option>'; }).join('') + '</select>' +
-      '<select class="form-select" id="ckTask"><option value="">全部任务</option>' + DB.list('tasks').map(function (t) { return '<option value="' + t.id + '"' + (state.ckTask === t.id ? ' selected' : '') + '>' + esc(t.title) + '</option>'; }).join('') + '</select>' +
+      '<select class="form-select" id="ckTask"><option value="">全部任务</option>' + usedTasks.map(function (t) { return '<option value="' + t.id + '"' + (state.ckTask === t.id ? ' selected' : '') + '>' + esc(t.title) + '</option>'; }).join('') + '</select>' +
       '<select class="form-select" id="ckStatus"><option value="">全部状态</option>' + Object.keys(CHECKIN_STATUS).map(function (k) { return '<option value="' + k + '"' + (state.ckStatus === k ? ' selected' : '') + '>' + CHECKIN_STATUS[k] + '</option>'; }).join('') + '</select>' +
       '<button class="btn btn-outline btn-sm" data-action="clear-checkin-filter">重置</button></div>' + batchBar('checkins');
     html += '<div class="table-wrap"><table class="data-table"><thead><tr><th>' + batchAllBox('checkins', rows.map(function (c) { return c.id; })) + '</th><th>日期</th><th>打卡人</th><th>关联任务</th><th>工作内容</th><th>状态</th><th>工时</th><th class="text-right">操作</th></tr></thead><tbody>';
@@ -1125,35 +1242,68 @@
     var allTasks = DB.list('tasks'), checkins = DB.list('checkins');
     var tasks = state.taskEmp ? allTasks.filter(function (t) { return t.assigneeId === state.taskEmp; }) : allTasks;
     var filterEmp = state.taskEmp ? empById(state.taskEmp) : null;
-    var html = '<div class="page-head"><div><h2>任务看板</h2><p>共 ' + tasks.length + ' 项任务，' + tasks.filter(function (t) { return t.status !== 'done'; }).length + ' 项待处理 · 打卡会自动更新任务状态' + (filterEmp ? ' · 当前只看 ' + esc(filterEmp.name) : '') + '</p></div>' +
+    // 范围筛选：任务越积越多，默认只看未完成，避免看板被历史任务淹没
+    var taskRange = state.taskRange == null ? 'undone' : state.taskRange;
+    var today = DB.today();
+    if (taskRange === 'undone') tasks = tasks.filter(function (t) { return t.status !== 'done'; });
+    else if (taskRange === 'week' || taskRange === 'month') {
+      var rr = taskRange === 'week'
+        ? DB.weekRange(DB.currentWeek())
+        : { start: DB.localISO(new Date(new Date().getFullYear(), new Date().getMonth(), 1)), end: DB.localISO(new Date(new Date().getFullYear(), new Date().getMonth() + 1, 0)) };
+      tasks = tasks.filter(function (t) {
+        if (!t.dueDate || t.dueDate < rr.start || t.dueDate > rr.end) return false;
+        return taskRange === 'month' || t.status !== 'done';
+      });
+    } else if (taskRange === 'doing') tasks = tasks.filter(function (t) { return t.status === 'doing'; });
+    else if (taskRange === 'overdue') tasks = tasks.filter(function (t) { return t.status !== 'done' && t.dueDate && t.dueDate < today; });
+    var undoneCount = tasks.filter(function (t) { return t.status !== 'done'; }).length;
+    var html = '<div class="page-head"><div><h2>任务看板</h2><p>当前显示 ' + tasks.length + ' 项任务，' + undoneCount + ' 项待处理 · 打卡会自动更新任务状态' + (filterEmp ? ' · 当前只看 ' + esc(filterEmp.name) : '') + '</p></div>' +
       '<div class="head-actions"><button class="btn btn-primary" data-action="open-task-form"><i class="fa-solid fa-plus"></i>发布任务</button></div></div>';
-    html += '<div class="card"><div class="toolbar"><select class="form-select" id="taskEmp"><option value="">全部成员</option>' +
+    html += '<div class="card"><div class="toolbar"><select class="form-select" id="taskRange"><option value="">全部任务</option>' +
+      '<option value="undone"' + (taskRange === 'undone' ? ' selected' : '') + '>未完成</option>' +
+      '<option value="doing"' + (taskRange === 'doing' ? ' selected' : '') + '>进行中</option>' +
+      '<option value="week"' + (taskRange === 'week' ? ' selected' : '') + '>本周到期</option>' +
+      '<option value="month"' + (taskRange === 'month' ? ' selected' : '') + '>本月到期</option>' +
+      '<option value="overdue"' + (taskRange === 'overdue' ? ' selected' : '') + '>已逾期</option></select>' +
+      '<select class="form-select" id="taskEmp"><option value="">全部成员</option>' +
       DB.list('employees').map(function (e) { return '<option value="' + esc(e.id) + '"' + (state.taskEmp === e.id ? ' selected' : '') + '>' + esc(e.name) + (e.status !== 'active' ? '（已离职）' : '') + '</option>'; }).join('') +
       '</select><button class="btn btn-outline btn-sm" data-action="clear-task-filter"><i class="fa-solid fa-rotate-left"></i>重置筛选</button>' +
-      '<span class="small muted">选择成员后，只看该成员负责的任务</span></div></div>';
+      '<span class="small muted">默认只看待处理任务；需要看历史任务可切到“全部任务”</span></div></div>';
     html += batchBar('tasks') + '<div class="kanban">';
     ['todo', 'doing', 'done'].forEach(function (st) {
       var list = tasks.filter(function (t) { return (['todo', 'doing', 'done'].indexOf(t.status) >= 0 ? t.status : 'todo') === st; });
-      html += '<div class="kanban-col"><div class="kanban-col-head"><span><i class="fa-solid ' + (st === 'todo' ? 'fa-inbox' : st === 'doing' ? 'fa-spinner' : 'fa-circle-check') + '" style="margin-right:7px;color:' + (st === 'todo' ? '#fbbf24' : st === 'doing' ? '#8b8bff' : '#34d399') + '"></i>' + TASK_STATUS[st] + '</span><span>' + list.length + ' 项</span></div>';
-      list.forEach(function (t) {
-        var overdue = t.status !== 'done' && t.dueDate && t.dueDate < DB.today();
-        var tc = checkins.filter(function (c) { return c.taskId === t.id; });
-        var th = tc.reduce(function (a, c) { return a + Number(c.hours || 0); }, 0);
-        html += '<div class="kanban-card"><div style="display:flex;gap:8px;align-items:flex-start"><label style="margin-top:3px">' + batchBox('tasks', t.id) + '</label><h4 style="flex:1" title="' + esc(editTip(t)) + '">' + esc(t.title) + '</h4></div>' +
-          (t.description ? '<p>' + esc(t.description) + '</p>' : '') +
-          '<div class="kanban-meta"><span class="badge ' + (PRIO[t.priority] === '高' ? 'red' : PRIO[t.priority] === '中' ? 'amber' : 'green') + '"><i class="prio-dot" style="background:' + PRIO_COLOR[t.priority] + '"></i>' + PRIO[t.priority] + '优先级</span>' +
-          '<span class="badge gray">' + esc(t.urgency || '中') + '急 / ' + esc(t.importance || '中') + '重</span></div>' +
-          '<div class="kanban-meta" style="margin-top:7px"><span class="small muted"><i class="fa-solid fa-circle-check"></i> ' + tc.length + ' 次打卡 · ' + Math.round(th * 10) / 10 + 'h</span>' +
-          '<span class="small ' + (overdue ? 'text-danger' : 'muted') + '" style="' + (overdue ? 'color:#ef4444' : '') + '"><i class="fa-regular fa-calendar"></i> ' + fmtDate(t.dueDate) + '</span></div>' +
-          '<div class="kanban-meta" style="margin-top:9px">' + avatar(t.assigneeId, 'sm') + '<span class="small muted">' + esc(empName(t.assigneeId)) + '</span></div>' +
-          '<div class="kanban-actions">' +
-          '<button data-action="open-checkin-form" data-task="' + t.id + '"><i class="fa-solid fa-circle-check"></i> 打卡</button>' +
-          (t.status !== 'todo' ? '<button data-action="task-move" data-id="' + t.id + '" data-dir="-1"><i class="fa-solid fa-arrow-left"></i> 退回</button>' : '') +
-          (t.status !== 'done' ? '<button data-action="task-move" data-id="' + t.id + '" data-dir="1"><i class="fa-solid fa-arrow-right"></i> 推进</button>' : '') +
-          '<button data-action="edit-task" data-id="' + t.id + '"><i class="fa-solid fa-pen"></i> 编辑</button><button data-action="delete-task" data-id="' + t.id + '"><i class="fa-solid fa-trash"></i> 删除</button>' +
-          '</div></div>';
-      });
-      if (!list.length) html += '<div class="small muted" style="text-align:center;padding:28px 0">暂无任务</div>';
+      // 该范围下若没有已完成任务，就不渲染这一列，避免空壳列占位
+      if (st === 'done' && !list.length) return;
+      // 已完成列默认收起，任务堆积时不至于拉得很长
+      var collapsed = st === 'done' && !state.taskDoneOpen;
+      html += '<div class="kanban-col' + (collapsed ? ' collapsed' : '') + '"><div class="kanban-col-head">' +
+        '<button type="button" class="kanban-col-toggle' + (collapsed ? '' : ' open') + '" data-action="toggle-task-col" data-col="' + st + '">' +
+        '<i class="fa-solid fa-chevron-right"></i>' +
+        '<span><i class="fa-solid ' + (st === 'todo' ? 'fa-inbox' : st === 'doing' ? 'fa-spinner' : 'fa-circle-check') + '" style="margin-right:7px;color:' + (st === 'todo' ? '#fbbf24' : st === 'doing' ? '#8b8bff' : '#34d399') + '"></i>' + TASK_STATUS[st] + '</span></button>' +
+        '<span>' + list.length + ' 项</span></div>';
+      if (!collapsed) {
+        list.forEach(function (t) {
+          var overdue = t.status !== 'done' && t.dueDate && t.dueDate < today;
+          var tc = checkins.filter(function (c) { return c.taskId === t.id; });
+          var th = tc.reduce(function (a, c) { return a + Number(c.hours || 0); }, 0);
+          html += '<div class="kanban-card"><div style="display:flex;gap:8px;align-items:flex-start"><label style="margin-top:3px">' + batchBox('tasks', t.id) + '</label><h4 style="flex:1" title="' + esc(editTip(t)) + '">' + esc(t.title) + '</h4></div>' +
+            (t.description ? '<p>' + esc(t.description) + '</p>' : '') +
+            '<div class="kanban-meta"><span class="badge ' + (PRIO[t.priority] === '高' ? 'red' : PRIO[t.priority] === '中' ? 'amber' : 'green') + '"><i class="prio-dot" style="background:' + PRIO_COLOR[t.priority] + '"></i>' + PRIO[t.priority] + '优先级</span>' +
+            '<span class="badge gray">' + esc(t.urgency || '中') + '急 / ' + esc(t.importance || '中') + '重</span></div>' +
+            '<div class="kanban-meta" style="margin-top:7px"><span class="small muted"><i class="fa-solid fa-circle-check"></i> ' + tc.length + ' 次打卡 · ' + Math.round(th * 10) / 10 + 'h</span>' +
+            '<span class="small ' + (overdue ? 'text-danger' : 'muted') + '" style="' + (overdue ? 'color:#ef4444' : '') + '"><i class="fa-regular fa-calendar"></i> ' + fmtDate(t.dueDate) + '</span></div>' +
+            '<div class="kanban-meta" style="margin-top:9px">' + avatar(t.assigneeId, 'sm') + '<span class="small muted">' + esc(empName(t.assigneeId)) + '</span></div>' +
+            '<div class="kanban-actions">' +
+            (t.status !== 'done' ? '<button data-action="open-checkin-form" data-task="' + t.id + '"><i class="fa-solid fa-circle-check"></i> 打卡</button>' : '') +
+            (t.status !== 'todo' ? '<button data-action="task-move" data-id="' + t.id + '" data-dir="-1"><i class="fa-solid fa-arrow-left"></i> 退回</button>' : '') +
+            (t.status !== 'done' ? '<button data-action="task-move" data-id="' + t.id + '" data-dir="1"><i class="fa-solid fa-arrow-right"></i> 推进</button>' : '') +
+            '<button data-action="edit-task" data-id="' + t.id + '"><i class="fa-solid fa-pen"></i> 编辑</button><button data-action="delete-task" data-id="' + t.id + '"><i class="fa-solid fa-trash"></i> 删除</button>' +
+            '</div></div>';
+        });
+        if (!list.length) html += '<div class="small muted" style="text-align:center;padding:28px 0">暂无任务</div>';
+      } else {
+        html += '<div class="small muted" style="text-align:center;padding:6px 0 4px">已收起 ' + list.length + ' 项，点上方标题展开</div>';
+      }
       html += '</div>';
     });
     html += '</div>';
@@ -1463,6 +1613,18 @@
     maskArmed = !!(mask && e.target === mask);
   }, true);
   document.addEventListener('click', function (e) {
+    // 打卡表单的任务选择卡片
+    var pick = e.target.closest && e.target.closest('.task-pick-item');
+    if (pick) {
+      var hidden = document.getElementById('ckTaskId');
+      if (hidden) {
+        hidden.value = pick.dataset.task;
+        refreshTaskPicker();
+        // 触发草稿暂存，保证选中的任务也能自动保存
+        if (inDraftForm(hidden)) stageDraft(hidden);
+      }
+      return;
+    }
     var nav = e.target.closest('[data-view]');
     if (nav) { navigate(nav.dataset.view); closeSidebar(); return; }
     var el = e.target.closest('[data-action]');
@@ -1502,8 +1664,13 @@
     if (action === 'panel-goto-summary') { state.sumEmp = el.dataset.id; closeModal(); navigate('summary'); return; }
     if (action === 'filter-task-emp') { state.taskEmp = el.dataset.id; closeModal(); navigate('tasks'); return; }
     if (action === 'export-summary') { exportSummaryCSV(state.sumWeek || DB.currentWeek(), state.sumEmp || ''); return; }
-    if (action === 'clear-checkin-filter') { state.ckSearch = ''; state.ckEmp = ''; state.ckTask = ''; state.ckStatus = ''; state.batchSel.checkins = []; render(); return; }
-    if (action === 'clear-task-filter') { state.taskEmp = ''; state.batchSel.tasks = []; render(); return; }
+    if (action === 'clear-checkin-filter') { state.ckSearch = ''; state.ckEmp = ''; state.ckTask = ''; state.ckStatus = ''; state.ckRange = 'week'; state.batchSel.checkins = []; render(); return; }
+    if (action === 'clear-task-filter') { state.taskEmp = ''; state.taskRange = 'undone'; state.batchSel.tasks = []; render(); return; }
+    if (action === 'toggle-task-col') {
+      if (el.dataset.col === 'done') state.taskDoneOpen = !state.taskDoneOpen;
+      render();
+      return;
+    }
     if (action === 'open-task-form') { openTaskForm(); return; }
     if (action === 'open-emp-form') { openEmpForm(); return; }
     if (action === 'open-ann-form') { openAnnForm(); return; }
@@ -1736,15 +1903,19 @@
       closeModal(); render(); toast('工作记录已保存'); return;
     }
     if (name === 'checkinForm') {
+      if (!d.taskId) { toast('请先选择一个关联任务', 'error'); return; }
       var ck = {
         employeeId: d.employeeId, taskId: d.taskId, date: d.date,
         hours: Number(d.hours) || 0, status: d.status || 'progress', content: d.content.trim()
       };
       var t = DB.find('tasks', ck.taskId);
-      if (t) {
-        if (ck.status === 'done') DB.update('tasks', t.id, { status: 'done' });
-        else if (t.status === 'todo') DB.update('tasks', t.id, { status: 'doing' });
-      }
+      if (!t) { toast('关联的任务已不存在，请重新选择', 'error'); return; }
+      // 新打卡只能关联未完成的任务；编辑历史打卡时允许保留它原本关联的任务
+      var editingCk = state.editingId ? DB.find('checkins', state.editingId) : null;
+      var keepsOwn = !!(editingCk && editingCk.taskId === t.id);
+      if (t.status === 'done' && !keepsOwn) { toast('该任务已完成，请选择未完成的任务', 'error'); return; }
+      if (ck.status === 'done') DB.update('tasks', t.id, { status: 'done' });
+      else if (t.status === 'todo') DB.update('tasks', t.id, { status: 'doing' });
       if (state.editingId) { if (!applyEdit('checkins', state.editingId, ck, '打卡已更新')) return; }
       else { ck.createdAt = nowStamp(); DB.add('checkins', ck); toast('打卡成功，已计入周汇总'); }
       state.editingId = null; closeModal(); render(); return;
@@ -1817,6 +1988,7 @@
     if (id === 'repSearch') { state.repSearch = e.target.value; refreshRowsOnly('reports'); }
     if (id === 'ckSearch') { state.ckSearch = e.target.value; refreshRowsOnly('checkins'); }
     if (id === 'docSearch') { state.docSearch = e.target.value; refreshRowsOnly('docs'); }
+    if (id === 'ckTaskKw') { state.ckTaskKw = e.target.value; refreshTaskPicker(); }
   });
   document.addEventListener('change', function (e) {
     var t = e.target;
@@ -1836,13 +2008,16 @@
       render(true); return;
     }
     var id = e.target.id;
+    if (id === 'ckTaskRange') { state.ckTaskRange = e.target.value; refreshTaskPicker(); return; }
     if (id === 'repEmp') { state.repEmp = e.target.value; render(); }
     if (id === 'repWeek') { state.repWeek = e.target.value; render(); }
     if (id === 'repUrgency') { state.repUrgency = e.target.value; render(); }
     if (id === 'repImportance') { state.repImportance = e.target.value; render(); }
+    if (id === 'ckRange') { state.ckRange = e.target.value; state.batchSel.checkins = []; render(); }
     if (id === 'ckEmp') { state.ckEmp = e.target.value; state.batchSel.checkins = []; render(); }
     if (id === 'ckTask') { state.ckTask = e.target.value; state.batchSel.checkins = []; render(); }
     if (id === 'ckStatus') { state.ckStatus = e.target.value; state.batchSel.checkins = []; render(); }
+    if (id === 'taskRange') { state.taskRange = e.target.value; state.batchSel.tasks = []; render(); }
     if (id === 'taskEmp') { state.taskEmp = e.target.value; state.batchSel.tasks = []; render(); }
     if (id === 'sumWeek') { state.sumWeek = e.target.value; state.visWeek = e.target.value; render(); }
     if (id === 'visWeek') { state.visWeek = e.target.value; state.sumWeek = e.target.value; render(); }

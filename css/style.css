@@ -416,6 +416,26 @@ table.data-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
 .modal-foot { display: flex; justify-content: flex-end; gap: 9px; padding: 15px 22px; border-top: 1px solid var(--border); background: rgba(8,14,28,.4); border-radius: 0 0 18px 18px; }
 .draft-hint { margin-right: auto; align-self: center; font-size: 11.5px; color: var(--muted-2); white-space: nowrap; }
 :root[data-theme="light"] .draft-hint { color: var(--muted); }
+
+/* ============ 打卡任务选择器（范围 + 搜索 + 卡片） ============ */
+.task-picker { border: 1px solid var(--border); border-radius: 11px; background: rgba(8, 14, 28, .35); overflow: hidden; }
+.task-picker-bar { display: flex; gap: 8px; align-items: center; padding: 9px 10px; border-bottom: 1px solid var(--border); background: rgba(8, 14, 28, .5); }
+.task-picker-bar .search-box { flex: 1; }
+.task-picker-bar .search-box input { padding: 7px 11px 7px 32px; }
+.task-picker-list { max-height: 232px; overflow-y: auto; padding: 6px; }
+.task-pick-item {
+  display: flex; align-items: center; gap: 10px; width: 100%; text-align: left;
+  padding: 8px 10px; margin-bottom: 4px; border: 1px solid transparent; border-radius: 9px;
+  background: transparent; color: var(--text); cursor: pointer; font: inherit; transition: .15s;
+}
+.task-pick-item:last-child { margin-bottom: 0; }
+.task-pick-item:hover { background: rgba(124, 124, 255, .09); border-color: var(--border-hi); }
+.task-pick-item.active { background: rgba(124, 124, 255, .15); border-color: var(--primary); }
+.task-pick-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.task-pick-title { font-size: 12.8px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-pick-tags { display: flex; gap: 5px; flex-shrink: 0; }
+:root[data-theme="light"] .task-picker,
+:root[data-theme="light"] .task-picker-bar { background: rgba(255, 255, 255, .72); }
 .close-x { border: 0; background: transparent; color: var(--muted-2); font-size: 17px; padding: 4px; }
 .close-x:hover { color: #fda4af; }
 @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
@@ -441,6 +461,11 @@ table.data-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
 .kanban-col { background: rgba(12, 20, 38, .58); border: 1px solid var(--border); border-radius: 14px; padding: 12px; min-height: 300px; }
 .kanban-col-head { display: flex; align-items: center; justify-content: space-between; padding: 4px 6px 12px; font-size: 13px; font-weight: 700; color: #eaf0ff; }
 .kanban-col-head span { color: var(--muted); font-size: 11px; background: rgba(148,163,184,.09); padding: 2px 9px; border-radius: 20px; }
+.kanban-col.collapsed { min-height: 0; }
+.kanban-col.collapsed .kanban-col-head { padding-bottom: 4px; cursor: pointer; }
+.kanban-col-toggle { display: inline-flex; align-items: center; gap: 5px; background: none; border: 0; color: inherit; font: inherit; cursor: pointer; padding: 0; }
+.kanban-col-toggle i { font-size: 10px; color: var(--muted-2); transition: transform .18s; }
+.kanban-col-toggle.open i { transform: rotate(90deg); }
 .kanban-card {
   background: linear-gradient(155deg, rgba(28,40,70,.8), rgba(14,22,41,.9));
   border: 1px solid var(--border); border-radius: 11px; padding: 13px; margin-bottom: 10px;
